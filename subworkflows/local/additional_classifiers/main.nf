@@ -18,6 +18,7 @@ include { TAXONOMY_METAX                     } from '../taxonomy_metax'
 include { externalToolProblem                } from '../utils_nfcore_reanatax_pipeline'
 include { hostReferences                     } from '../utils_nfcore_reanatax_pipeline'
 include { referenceCache                     } from '../utils_nfcore_reanatax_pipeline'
+include { cacheEntryHolds                    } from '../utils_nfcore_reanatax_pipeline'
 include { minimap2CacheEntry                 } from '../utils_nfcore_reanatax_pipeline'
 
 workflow ADDITIONAL_CLASSIFIERS {
@@ -101,7 +102,7 @@ workflow ADDITIONAL_CLASSIFIERS {
                 null,
             )
             def prism_minimap2_entry = prism_cache ? minimap2CacheEntry(prism_cache, 'sr') : null
-            if (prism_minimap2_entry && file(prism_minimap2_entry.path).exists()) {
+            if (prism_minimap2_entry && cacheEntryHolds(prism_minimap2_entry.path, 'minimap2/*.mmi')) {
                 ch_prism_minimap2_index = channel.value(files("${prism_minimap2_entry.path}/minimap2/*.mmi").first().toString())
             }
             else {

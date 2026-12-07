@@ -51,6 +51,7 @@ include { isIndexArchive            } from '../utils_nfcore_reanatax_pipeline'
 include { referenceCache            } from '../utils_nfcore_reanatax_pipeline'
 include { minimap2CacheEntry        } from '../utils_nfcore_reanatax_pipeline'
 include { cachedGenomeFile          } from '../utils_nfcore_reanatax_pipeline'
+include { cacheEntryHolds           } from '../utils_nfcore_reanatax_pipeline'
 
 workflow PREPARE_HOST_REFERENCE {
 
@@ -78,7 +79,7 @@ workflow PREPARE_HOST_REFERENCE {
 
     def cache = prebuilt ? null : referenceCache(fasta, host_accession, host_taxid, ncbi_group, gtf, aligner, mask)
     def cached_genome = cache ? cache.genome_file : null
-    def cached_index = cached_genome && file(cache.index.path).exists() ? file("${cache.index.path}/${aligner}") : null
+    def cached_index = cached_genome && cacheEntryHolds(cache.index.path, "${aligner}/*") ? file("${cache.index.path}/${aligner}") : null
 
     def ch_index = channel.empty()
     def ch_fasta = channel.empty()
@@ -228,13 +229,13 @@ workflow PREPARE_HOST_REFERENCE {
     def ch_bowtie2_index = channel.empty()
     def ch_minimap2_index = channel.empty()
     if (aligner != 'star') {
-        def cached_bowtie2 = cache && !bowtie2_index && file(cache.bowtie2.path).exists() ? file("${cache.bowtie2.path}/bowtie2") : null
+        def cached_bowtie2 = cache && !bowtie2_index && cacheEntryHolds(cache.bowtie2.path, 'bowtie2/*') ? file("${cache.bowtie2.path}/bowtie2") : null
         def ch_need_bowtie2 = bowtie2_index || cached_bowtie2 ? channel.empty() : ch_aligners.filter { name -> name == 'bowtie2' }
         def ch_presets = ch_minimap2_presets.unique()
         def ch_minimap2_cached = channel.empty()
         if (cache) {
             def ch_preset_cache = ch_presets.branch { preset ->
-                cached: file(minimap2CacheEntry(cache, preset).path).exists()
+                cached: cacheEntryHolds(minimap2CacheEntry(cache, preset).path, 'minimap2/*.mmi')
                 build: true
             }
             ch_minimap2_cached = ch_preset_cache.cached.map { preset -> [[id: cache.id, preset: preset], files("${minimap2CacheEntry(cache, preset).path}/minimap2/*.mmi").first()] }

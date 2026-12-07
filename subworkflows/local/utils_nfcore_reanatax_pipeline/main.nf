@@ -1519,6 +1519,12 @@ def cachedGenomeFile(entry) {
     return files("${entry}/genome/*").find { genome -> !(genome.name.endsWith('.bed') || genome.name.endsWith('.tsv')) }
 }
 
+// Whether a cache entry still holds files matching `pattern`; an entry whose
+// files were deleted counts as absent, and is built and stored again.
+def cacheEntryHolds(entry, pattern) {
+    return file(entry).exists() && files("${entry}/${pattern}").size() > 0
+}
+
 //
 // How many depletion passes the workflow declares. See the comment on the
 // check in validateInputParameters() for what raising it involves.

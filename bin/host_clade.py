@@ -47,6 +47,12 @@ reads assigned to relatives instead, which is the very leakage this removes. So
 the host's lineage is then read from the database's nodes.dmp (--nodes), and its
 clade is dropped wherever it does appear in the reports. Only a taxid neither
 source knows is skipped, with a note; if every one is, the lists are empty.
+
+A TAXID ABOVE THE RANK. A host list can name the host's order or superfamily
+next to its species (Siphonaptera beside Ctenocephalides felis), for
+--host_kmer_taxid, which reads the same list. Such a taxid has no ancestor at
+--rank and is skipped with a warning; the run stops only when no taxid in the
+list has one. Every skipped taxid is listed in the evidence table.
 """
 
 import argparse
@@ -127,33 +133,45 @@ def main():
         nodes.update(parse_kreport(path))
 
     wanted = RANK_CODES[args.rank]
-    anchors, notes = [], []
+    anchors, notes, skipped, rankless = [], [], [], []
     for host in [part.strip() for part in str(args.taxid).split(",") if part.strip()]:
         if host in nodes:
-            _rank, host_name, lineage = nodes[host]
+            host_rank, host_name, lineage = nodes[host]
             anchor = next((t for t in reversed(lineage) if nodes[t][0] == wanted), None)
-            if anchor is None and nodes[host][0] == wanted:
+            if anchor is None and host_rank == wanted:
                 anchor = host
             if anchor is None:
-                raise SystemExit(
-                    f"host_clade: {host_name} ({host}) has no ancestor at rank '{args.rank}' in this "
-                    "database's taxonomy. Its lineage is: "
-                    + " > ".join(f"{nodes[t][1]} [{nodes[t][0]}]" for t in lineage)
+                rankless.append(
+                    f"{host_name} ({host}) has no ancestor at rank '{args.rank}' in this database's taxonomy. "
+                    "Its lineage is: " + " > ".join(f"{nodes[t][1]} [{nodes[t][0]}]" for t in lineage)
                 )
+                skipped.append([host, host_name, host_rank, f"skipped: no ancestor at rank {args.rank}"])
+                continue
         elif args.nodes:
             known, anchor = nodes_ancestor(args.nodes, host, args.rank)
             if not known:
                 notes.append(f"taxid {host} is in no report and not in {args.nodes}; skipped")
+                skipped.append([host, "", "", f"skipped: in no report and not in {os.path.basename(args.nodes)}"])
                 continue
             if anchor is None:
-                raise SystemExit(f"host_clade: taxid {host} has no ancestor at rank '{args.rank}' in {args.nodes}.")
+                host_rank = read_nodes(args.nodes)[1].get(host, "")
+                rankless.append(
+                    f"taxid {host} ({host_rank or 'no rank'}) has no ancestor at rank '{args.rank}' in {args.nodes}."
+                )
+                skipped.append([host, "", host_rank, f"skipped: no ancestor at rank {args.rank}"])
+                continue
             notes.append(f"taxid {host} is in no report; its {args.rank} ({anchor}) was read from {args.nodes}")
         else:
             notes.append(f"taxid {host} is in no report and no --nodes was given; skipped")
+            skipped.append([host, "", "", "skipped: in no report, no --nodes given"])
             continue
         if anchor not in anchors:
             anchors.append(anchor)
 
+    if rankless and not anchors:
+        raise SystemExit("host_clade: no host taxid has an ancestor at rank '" + args.rank + "'. " + " ".join(rankless))
+    for message in rankless:
+        print(f"[host_clade] WARNING: {message} Skipped; the other taxids give the clade.", file=sys.stderr)
     for note in notes:
         print(f"[host_clade] {note}", file=sys.stderr)
 
@@ -171,12 +189,14 @@ def main():
             handle.write(f"{taxid}\n")
 
     with open(args.evidence, "w", encoding="utf-8") as handle:
-        handle.write("taxid\tname\trank\treads\tclade_anchor\tanchor_rank\n")
+        handle.write("taxid\tname\trank\treads\tclade_anchor\tanchor_rank\tstatus\n")
         for taxid in members:
             rank, name, _a = nodes[taxid]
             handle.write(
-                f"{taxid}\t{name}\t{rank}\t{counts.get(taxid, 0.0):.0f}\t{label[clade_of[taxid]]}\t{args.rank}\n"
+                f"{taxid}\t{name}\t{rank}\t{counts.get(taxid, 0.0):.0f}\t{label[clade_of[taxid]]}\t{args.rank}\tdropped\n"
             )
+        for taxid, name, rank, status in skipped:
+            handle.write(f"{taxid}\t{name}\t{rank}\t{counts.get(taxid, 0.0):.0f}\t\t{args.rank}\t{status}\n")
 
     total = sum(counts.get(t, 0.0) for t in members)
     if not members:

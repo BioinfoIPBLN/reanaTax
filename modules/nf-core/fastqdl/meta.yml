@@ -72,6 +72,17 @@ output:
           description: Written when the run was fetched from SRA after ENA
             failed it (task.ext.sra_fallback)
           pattern: "*.sra_fallback.txt"
+  sra_source:
+    - - meta:
+          type: map
+          description: |
+            Groovy Map containing sample information
+            e.g. `[ id:'sample1' ]`
+      - "*.sra_source.txt":
+          type: file
+          description: Written when SRA held the run only as the submitter's
+            files and they were fetched instead (bin/sra_source_fetch.py)
+          pattern: "*.sra_source.txt"
   versions_fastqdl:
     - - ${task.process}:
           type: string

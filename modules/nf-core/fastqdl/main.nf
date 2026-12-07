@@ -18,6 +18,7 @@ process FASTQDL {
     tuple val(meta), path("*-run-info.tsv")   , emit: runinfo
     tuple val(meta), path("*-run-mergers.tsv"), emit: runmergers, optional: true
     tuple val(meta), path("*.sra_fallback.txt"), emit: sra_fallback, optional: true
+    tuple val(meta), path("*.sra_source.txt"), emit: sra_source, optional: true
     tuple val("${task.process}"), val('fastq-dl'), eval('fastq-dl --version |& sed "s/.* //"'), emit: versions_fastqdl, topic: versions
 
 
@@ -27,13 +28,21 @@ process FASTQDL {
     script:
     def args = task.ext.args ?: ''
     def prefix = task.ext.prefix ?: "${meta.id}"
+    // From the second attempt, a run SRA holds only as the submitter's files
+    // (sra_source_fetch.py exits 0) is fetched from those instead; exit 3 means
+    // a run fastq-dl can convert. The first attempt's command is left as it
+    // was, so tasks cached before this change still resume.
+    def source_fetch = task.attempt > 1
+        ? "if sra_source_fetch.py --accession ${accession} --prefix ${prefix}; then :; else status=\$?; [ \$status -eq 3 ] || exit \$status\n    "
+        : ''
+    def source_fetch_end = task.attempt > 1 ? "\n    fi" : ''
     """
-    fastq-dl \\
+    ${source_fetch}fastq-dl \\
         ${args} \\
         --prefix ${prefix} \\
         --accession ${accession} \\
         --cpus ${task.cpus} \\
-        --outdir .
+        --outdir .${source_fetch_end}
 
     # fastq-dl before 3.1 exited 0 even when every attempt at a file failed,
     # leaving a zero-byte .fastq.gz that failed several steps later inside
@@ -59,7 +68,7 @@ process FASTQDL {
         echo "ERROR: ${accession}: fastq-dl produced no FASTQ at all." >&2
         exit 1
     fi
-    ${task.ext.sra_fallback ? "echo '${accession}: fetched from SRA on attempt ${task.attempt}, after ENA failed' > ${prefix}.sra_fallback.txt" : ''}
+    ${task.ext.sra_fallback ? "[ -e ${prefix}.sra_source.txt ] || echo '${accession}: fetched from SRA on attempt ${task.attempt}, after ENA failed' > ${prefix}.sra_fallback.txt" : ''}
     """
 
     stub:

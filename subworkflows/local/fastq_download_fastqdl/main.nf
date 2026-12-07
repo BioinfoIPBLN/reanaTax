@@ -74,6 +74,9 @@ workflow FASTQ_DOWNLOAD_FASTQDL {
     FASTQDL.out.sra_fallback.subscribe { meta, _marker ->
         log.warn("${meta.run_accession ?: meta.id} failed twice at ENA and was fetched from SRA (--fastqdl_sra_fallback). SRA names its reads differently from ENA and may serve simplified quality scores (SRA Lite); add it to --fastqdl_sra_runs to keep that choice, or set --fastqdl_sra_fallback false to stop the run instead.")
     }
+    FASTQDL.out.sra_source.subscribe { meta, marker ->
+        log.warn("${meta.run_accession ?: meta.id}: SRA holds this run only as the submitter's original files, which neither ENA nor fastq-dl can serve, so they were downloaded from NCBI's S3 instead (${marker.text.trim()}). The reads keep the submitter's names.")
+    }
 
     //
     // Trust the files on disk over the archive's `library_layout` field: runs
