@@ -32,6 +32,7 @@ workflow ADDITIONAL_CLASSIFIERS {
     main:
 
     def ch_multiqc_files = channel.empty()
+    def ch_prism_reads = channel.empty()
 
     //
     // MODULE: PRISM, on the TRIMMED reads.
@@ -146,6 +147,7 @@ workflow ADDITIONAL_CLASSIFIERS {
             params.prism_min_reads,
         )
         ch_multiqc_files = ch_multiqc_files.mix(PRISM_COMBINE.out.mqc.map { _meta, mqc -> mqc })
+        ch_prism_reads = PRISM_COMBINE.out.reads
 
         //
         // A second filter pass, for the same reason the gene-diversity one
@@ -217,4 +219,5 @@ workflow ADDITIONAL_CLASSIFIERS {
 
     emit:
     multiqc_files = ch_multiqc_files // channel: path(file)
+    prism_reads   = ch_prism_reads   // channel: [ val(meta), path(tsv) ] - PRISM's taxa x samples reads, or empty
 }

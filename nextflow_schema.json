@@ -1211,9 +1211,9 @@
                 },
                 "prism_score_threshold": {
                     "type": "number",
-                    "default": 0.5,
+                    "default": 0.2,
                     "description": "Median PRISM score below which a taxon is called a contaminant",
-                    "help_text": "Aggregated as the median across the samples that saw the taxon - not the mean, which one confidently-scored library drags either way, and not 'any sample', which on a large cohort condemns everything.",
+                    "help_text": "Aggregated as the median across the samples that saw the taxon - not the mean, which one confidently-scored library drags either way, and not 'any sample', which on a large cohort condemns everything. 0.2 is the cut-off at which PRISM's authors report their benchmark on CLID, 677 cell-line runs with known infections (Ghaddar et al., Cancer Cell 2026). For cohort analyses they describe high-confidence taxa as a score above 0.1 with more than 0.5 reads per million human reads (Sirajee et al., STAR Protoc 2026); reanaTax writes that unit as prism/reanatax.prism_reads.rpm_host.tsv. They give no cut-off for every dataset.",
                     "fa_icon": "fas fa-balance-scale"
                 },
                 "prism_min_reads": {

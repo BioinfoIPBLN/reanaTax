@@ -4,7 +4,8 @@
 // surviving reads, which in host RNA-seq hides the scale: one read can be 1% of
 // what is left. This divides each count by the sample's trimmed read total
 // from the read accounting instead. A unit, not a filter - see
-// bin/rpm_total.py.
+// bin/rpm_total.py. `task.ext.args` picks another denominator (PRISM's reads
+// matrix uses the host reads) and `task.ext.suffix` names the file for it.
 process ABUNDANCE_RPM {
     tag "${meta.id}"
     label 'process_single'
@@ -19,24 +20,28 @@ process ABUNDANCE_RPM {
     path accounting
 
     output:
-    tuple val(meta), path("*.rpm_total.tsv"), emit: rpm
+    tuple val(meta), path("*.rpm_*.tsv"), emit: rpm
     tuple val("${task.process}"), val('python'), eval('python3 --version | sed "s/Python //"'), emit: versions_python, topic: versions
 
     when:
     task.ext.when == null || task.ext.when
 
     script:
+    def args = task.ext.args ?: ''
     def prefix = task.ext.prefix ?: table.baseName
+    def suffix = task.ext.suffix ?: 'rpm_total'
     """
     rpm_total.py \\
+        ${args} \\
         --table ${table} \\
         --accounting ${accounting} \\
-        --output ${prefix}.rpm_total.tsv
+        --output ${prefix}.${suffix}.tsv
     """
 
     stub:
     def prefix = task.ext.prefix ?: table.baseName
+    def suffix = task.ext.suffix ?: 'rpm_total'
     """
-    touch ${prefix}.rpm_total.tsv
+    touch ${prefix}.${suffix}.tsv
     """
 }

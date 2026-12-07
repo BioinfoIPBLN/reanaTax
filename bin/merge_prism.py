@@ -13,12 +13,17 @@ gets an empty cell in the score matrix, not a zero. A zero would read as
 "PRISM was confident this is a contaminant", which is the opposite of "PRISM
 never saw it".
 
-The drop list uses the score, and the threshold is the caller's. PRISM's
-authors do not publish one cut-off for every context; what they do say, and
-what this pipeline already encodes in `--min_reads`, is that below about ten
-reads there is nothing to confirm either way. So a taxon is only condemned
-where it was actually scored, and taxa carried by too few reads are reported as
-untested rather than as either verdict.
+The drop list uses the score, and the threshold is the caller's. The default,
+0.2, is the cut-off at which PRISM's authors report their benchmark on CLID,
+677 cell-line runs with known infections (Ghaddar et al., Cancer Cell 2026),
+and the one reanaTax's PRISM benchmarks score PRISM at. For cohort analyses
+they describe high-confidence taxa as a score above 0.1 with more than 0.5
+reads per million human reads, and they say no cut-off fits every dataset
+(Sirajee et al., STAR Protoc 2026). What they also say, and what this pipeline
+encodes in `--min_reads`, is that below about ten reads there is nothing to
+confirm either way. So a taxon is only condemned where it was actually scored,
+and taxa carried by too few reads are reported as untested rather than as
+either verdict.
 
 Aggregating across samples: a taxon is dropped when its MEDIAN score across the
 samples that saw it falls below the threshold. Not the mean, which one
@@ -77,7 +82,7 @@ def read_counts(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--counts", nargs="+", required=True, help="PRISM <sample>-counts.csv files")
-    parser.add_argument("--score-threshold", type=float, default=0.5,
+    parser.add_argument("--score-threshold", type=float, default=0.2,
                         help="median score below which a taxon is called a contaminant")
     parser.add_argument("--min-reads", type=float, default=10,
                         help="below this many reads in every sample, leave the taxon untested")

@@ -45,6 +45,7 @@ include { SCTAXA_HOSTDE             } from '../modules/local/sctaxa/hostde/main'
 include { SCTAXA_PSEUDOBULK         } from '../modules/local/sctaxa/pseudobulk/main'
 include { ABUNDANCE_RPM as RPM_KRAKEN2 } from '../modules/local/abundance/rpm/main'
 include { ABUNDANCE_RPM as RPM_BRACKEN } from '../modules/local/abundance/rpm/main'
+include { ABUNDANCE_RPM as RPM_PRISM } from '../modules/local/abundance/rpm/main'
 include { GENE_DE_DESEQ2 as SC_PSEUDOBULK_DESEQ2 } from '../modules/local/genede/deseq2/main'
 include { GENE_DE_EDGER as SC_PSEUDOBULK_EDGER   } from '../modules/local/genede/edger/main'
 include { SCTAXA_AMBIENT            } from '../modules/local/sctaxa/ambient/main'
@@ -1105,12 +1106,17 @@ workflow REANATAX {
         // library. Their fractions are shares of what was classified and kept;
         // this is the scale against everything that was sequenced.
         //
+        def ch_library_sizes = READ_ACCOUNTING.out.tsv.map { _meta, table -> table }.first()
         if (!params.skip_kraken2) {
-            def ch_library_sizes = READ_ACCOUNTING.out.tsv.map { _meta, table -> table }.first()
             RPM_KRAKEN2(TAXONOMY_KRAKEN2_BRACKEN.out.report_combined_filtered, ch_library_sizes)
             if (!params.skip_bracken) {
                 RPM_BRACKEN(TAXONOMY_KRAKEN2_BRACKEN.out.bracken_combined_filtered, ch_library_sizes)
             }
+        }
+        // PRISM's confirmed reads per million host read pairs, the unit its
+        // authors scale by (conf/modules.config sets the denominator).
+        if (params.run_prism) {
+            RPM_PRISM(ADDITIONAL_CLASSIFIERS.out.prism_reads, ch_library_sizes)
         }
     }
 

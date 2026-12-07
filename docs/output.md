@@ -301,6 +301,7 @@ Read `cell_taxa_summary.tsv` before the matrix. A large `no_barcode` count means
 - `prism/`
   - `reanatax.prism_reads.tsv`, `reanatax.prism_score.tsv`: taxa by sample. A taxon absent from a sample is `0` in the reads matrix and **`NA`** in the score matrix — a zero score would read as "PRISM was confident this is a contaminant", which is the opposite of "PRISM never saw it".
   - `reanatax.prism_evidence.tsv`: per taxon, how many samples saw it, its read totals, and the median/min/max score behind the verdict.
+  - `reanatax.prism_reads.rpm_host.tsv` (unless `--skip_read_accounting`): the reads matrix as read pairs per million host read pairs, the unit PRISM's authors scale by. `NA` where the sample has no host count.
   - `reanatax.prism_drop.txt`, `bracken_combined_<level>_prism.tsv` (with `--prism_filter`): the taxa called contaminants, and the Bracken table without them.
 
 </details>

@@ -2254,10 +2254,30 @@ README:
 | `--prism_min_read_per`    | 10000          | PRISM's minimum reads per X to analyse              |
 | `--prism_min_uniq_frac`   | 5              | PRISM's minimum unique k-mer ratio                  |
 | `--prism_max_sample`      | 100            | PRISM's maximum reads to sample                     |
-| `--prism_score_threshold` | 0.5            | median score below which a taxon is a contaminant   |
+| `--prism_score_threshold` | 0.2            | median score below which a taxon is a contaminant   |
 | `--prism_min_reads`       | 10             | below this, PRISM has nothing to confirm either way |
 | `--prism_filter`          | false          | apply the verdict to the combined Bracken table     |
 | `--prism_decoy_taxids`    | the host taxid | decoys besides human; `prism` = PRISM's own list    |
+
+**The score cut-off.** PRISM gives each taxon a score per sample; reanaTax
+calls a taxon a contaminant when its median score across the samples that saw
+it is below `--prism_score_threshold`. The default, 0.2, is the cut-off at which
+PRISM's authors report their benchmark on CLID, 677 cell-line runs with known
+infections (Ghaddar et al., _Cancer Cell_ 2026), and the one
+`bin/benchmark_prism.py` scores PRISM at. Until December 2026 the default was
+0.5, a value with no documented source. For cohort analyses the authors describe
+high-confidence taxa as a score above 0.1 with more than 0.5 reads per million
+human reads, and they say no cut-off fits every dataset (Sirajee et al., _STAR
+Protocols_ 2026).
+
+**Reads per million host reads.** That second number is
+`prism/reanatax.prism_reads.rpm_host.tsv`: PRISM's confirmed reads per million
+of the sample's host reads, the reads host depletion removed
+(`host_removed_reads` in the read accounting, after rRNA removal when that
+ran). PRISM counts a read pair once, so for a paired library the host reads
+are halved and both sides count pairs. A sample with no host count is `NA`.
+The table is a unit, not a filter, and is not written with
+`--skip_read_accounting`.
 
 **Decoys.** PRISM puts every nt sequence of a few "model organisms" into its
 per-sample BLAST database, and a read whose best hit is one of them is not
