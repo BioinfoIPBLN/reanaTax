@@ -60,7 +60,7 @@ process SORTMERNA {
             out2_cmd   = "--out2"
         }
     }
-    """
+    def sortmerna_cmd = """
     sortmerna \\
         ${'--ref '+fastas.join(' --ref ')} \\
         $refs_input \\
@@ -74,6 +74,30 @@ process SORTMERNA {
 
     $mv_cmd
     """
+    // SortMeRNA dies of SIGFPE (exit 136) on a library with no reads. Nothing
+    // in it can be rRNA, so it passes through as empty FASTQs, with a log in
+    // SortMeRNA's words that read_accounting.py reads as zero reads.
+    def outputs = paired_end && reads.size() > 1
+        ? ["${prefix}_1.non_rRNA.fastq.gz", "${prefix}_2.non_rRNA.fastq.gz"]
+        : ["${prefix}.non_rRNA.fastq.gz"]
+    if (index_only) {
+        "${sortmerna_cmd}"
+    }
+    else {
+        """
+        has_reads=\$(fastq_has_reads.sh ${reads})
+        if [ "\$has_reads" = yes ]; then
+            ${sortmerna_cmd}
+        else
+            ${outputs.collect { fastq -> "gzip -c < /dev/null > ${fastq}" }.join('\n            ')}
+            printf '%s\\n' \\
+                "SortMeRNA not run: ${reads} hold no reads." \\
+                "    Total reads = 0" \\
+                "    Total reads passing E-value threshold = 0" \\
+                > ${prefix}.sortmerna.log
+        fi
+        """
+    }
 
     stub:
     def args          = task.ext.args  ?: ''

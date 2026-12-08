@@ -135,6 +135,8 @@ For paired-end data these are HISAT2's `--un-conc-gz` output: pairs that did not
 
 The overall alignment rate in the summary log is the number to look at first — it is the host fraction of the library.
 
+A library with no reads left after host removal is carried on with empty unaligned FASTQs. A summary of 0 reads for input that is _not_ empty stops the run instead, naming the file: HISAT2 reports 0 reads and success when it cannot open or decompress its input, and the empty FASTQs would otherwise pass for a library that was all host.
+
 Turn either output off with `--save_host_bam false` / `--save_unaligned false`.
 
 ### Qualimap
@@ -200,7 +202,7 @@ A sample in which Kraken2 classified nothing (its report holds only the `unclass
   - `*.minimizer_drop.txt`: the taxids that failed.
 - `rrna_share/` (with `--rrna_annotation`)
   - `reanatax.rrna_share.tsv`: per taxon across the cohort, its reads, how many were rRNA, the share, the largest share in any one sample, and the minimizer verdict, coverage and duplication beside them. Taxa with fewer than 10 reads are left out.
-  - `per_sample/<sample>.rrna_share.tsv`, `logs/<sample>.rrna_annotation.log`: the same per library, and SortMeRNA's log.
+  - `per_sample/<sample>.rrna_share.tsv`, `logs/<sample>.rrna_annotation.log`: the same per library, and SortMeRNA's log. A library with no reads left is not given to SortMeRNA, which crashes on one; its log says so and counts 0 reads.
 - `host_kmer_filter/` (with `--host_kmer_filter`)
   - `*.host_kmer_evidence.tsv`: per taxon, its reads, how many of them carried host k-mers, and the resulting fraction.
   - `*.host_kmer_drop.txt`: the taxids that failed.
@@ -481,7 +483,7 @@ Only written with `--run_humann`. These are the files the bundled [exploreMetaTa
 <summary>Output files</summary>
 
 - `metaphlan/` (with `--run_metaphlan`)
-  - `<sample>_metaphlan.txt`: per-sample marker-gene profile.
+  - `<sample>_metaphlan.txt`: per-sample marker-gene profile. A library with no reads left after host removal has none, as MetaPhlAn refuses empty input: the run warns, names it, and leaves it out of `metaphlan_combined.tsv`; its log says why.
   - `metaphlan_combined.tsv`: all samples in one table.
   - `log/<sample>.metaphlan.log`: the run log, including the marker-mapping rate.
 

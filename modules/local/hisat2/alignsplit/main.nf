@@ -73,6 +73,10 @@ process HISAT2_ALIGN_SPLIT {
     }
     def ss = "$splicesites" ? "--known-splicesite-infile $splicesites" : ''
     def rg = args.contains("--rg-id") ? "" : "--rg-id ${prefix} --rg SM:${prefix}"
+    // HISAT2 exits 0 with "0 reads" when it cannot open its input: the wrapper
+    // only warns. check_host_alignment.sh fails the task unless the input
+    // really is empty (PRJNA1336877, 2026-12-07).
+    def input_check = "check_host_alignment.sh ${prefix}.hisat2.summary.log ${reads}"
 
     if (meta.single_end) {
         def sink = "| samtools view -bS ${bam_level}-F 256 - > tmp/${prefix}.all.bam"
@@ -101,6 +105,7 @@ process HISAT2_ALIGN_SPLIT {
             $args \\
             ${sink}
 
+        ${input_check}
         ${host_bam}
         ${unaligned}
         """
@@ -135,6 +140,7 @@ process HISAT2_ALIGN_SPLIT {
             $args \\
             ${sink}
 
+        ${input_check}
         ${host_bam}
         ${unaligned}
         ${pair_check}

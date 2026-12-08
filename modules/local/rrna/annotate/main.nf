@@ -30,26 +30,39 @@ process RRNA_ANNOTATE {
     def prefix = task.ext.prefix ?: "${meta.id}"
     def files = [reads].flatten()
     def paired = files.size() > 1 ? '--paired-in --out2' : ''
+    // SortMeRNA dies of SIGFPE (exit 136) on a library with no reads, which
+    // host depletion can leave. Such a library has no rRNA reads to list, so
+    // it gets an empty list and a log in SortMeRNA's words instead.
     """
-    sortmerna \\
-        ${fastas.collect { fasta -> "--ref ${fasta}" }.join(' ')} \\
-        --idx-dir ${index} \\
-        --index 0 \\
-        ${files.collect { fastq -> "--reads ${fastq}" }.join(' ')} \\
-        --threads ${task.cpus} \\
-        --workdir . \\
-        --aligned rRNA_reads \\
-        --fastx \\
-        ${paired} \\
-        ${args}
+    has_reads=\$(fastq_has_reads.sh ${files.join(' ')})
+    if [ "\$has_reads" = yes ]; then
+        sortmerna \\
+            ${fastas.collect { fasta -> "--ref ${fasta}" }.join(' ')} \\
+            --idx-dir ${index} \\
+            --index 0 \\
+            ${files.collect { fastq -> "--reads ${fastq}" }.join(' ')} \\
+            --threads ${task.cpus} \\
+            --workdir . \\
+            --aligned rRNA_reads \\
+            --fastx \\
+            ${paired} \\
+            ${args}
 
-    # Mate 1 carries the pair's ID; --paired-in put both mates of every
-    # flagged pair in the aligned output.
-    for fastq in rRNA_reads.f*q* rRNA_reads_fwd.f*q*; do
-        if [ -e "\$fastq" ]; then gzip -cdf "\$fastq"; fi
-    done | awk 'NR % 4 == 1 { sub(/^@/, "", \$1); sub(/\\/[12]\$/, "", \$1); print \$1 }' | gzip -c > ${prefix}.rrna_ids.txt.gz
-    rm -f rRNA_reads*.f*q*
-    mv rRNA_reads.log ${prefix}.rrna_annotation.log
+        # Mate 1 carries the pair's ID; --paired-in put both mates of every
+        # flagged pair in the aligned output.
+        for fastq in rRNA_reads.f*q* rRNA_reads_fwd.f*q*; do
+            if [ -e "\$fastq" ]; then gzip -cdf "\$fastq"; fi
+        done | awk 'NR % 4 == 1 { sub(/^@/, "", \$1); sub(/\\/[12]\$/, "", \$1); print \$1 }' | gzip -c > ${prefix}.rrna_ids.txt.gz
+        rm -f rRNA_reads*.f*q*
+        mv rRNA_reads.log ${prefix}.rrna_annotation.log
+    else
+        printf '%s\\n' \\
+            "SortMeRNA not run: ${files.join(' ')} hold no reads." \\
+            "    Total reads = 0" \\
+            "    Total reads passing E-value threshold = 0" \\
+            > ${prefix}.rrna_annotation.log
+        gzip -c < /dev/null > ${prefix}.rrna_ids.txt.gz
+    fi
     """
 
     stub:

@@ -35,7 +35,7 @@ process METAPHLAN_PROFILE {
     val minimap2_ps
 
     output:
-    tuple val(meta), path("*_metaphlan.txt")     , emit: profile
+    tuple val(meta), path("*_metaphlan.txt")     , emit: profile, optional: true
     tuple val(meta), path("*.bowtie2.bz2")       , emit: mapout, optional: true
     tuple val(meta), path("*.metaphlan.log")     , emit: log
     tuple val("${task.process}"), val('metaphlan'), eval("metaphlan --version | sed -n 's/.*version //p'"), emit: versions_metaphlan, topic: versions
@@ -46,31 +46,44 @@ process METAPHLAN_PROFILE {
     script:
     def args = task.ext.args ?: ''
     def prefix = task.ext.prefix ?: "${meta.id}"
+    // A library with no reads left (host depletion can leave one) stops
+    // MetaPhlAn with "input data has to be in fastq or fasta format". It gets
+    // no profile instead - TAXONOMY_METAPHLAN warns and the merged table goes
+    // on without it, as Bracken's does for a sample Kraken2 classified nothing
+    // in. The profile output is optional for that case alone, so the branch
+    // that does run MetaPhlAn checks that it wrote one.
+    def no_reads = """printf '%s\\n' "MetaPhlAn not run: ${reads} hold no reads, so ${meta.id} has no profile." > ${prefix}.metaphlan.log"""
     if (meta.long_reads) {
         def given = args.tokenize(' ')
         def at = given.indexOf('--read_min_len')
         def min_len = at >= 0 && at + 1 < given.size() ? given[at + 1] : '70'
         """
-        read_fastx.py -l ${min_len} ${reads} 2> read_fastx.stats \\
-            | minimap2 ${minimap2_ps} -v 0 --sam-hit-only -a -t ${task.cpus} ${mm2_index} - \\
-            > ${prefix}.minimap2.sam
+        has_reads=\$(fastq_has_reads.sh ${reads})
+        if [ "\$has_reads" = yes ]; then
+            read_fastx.py -l ${min_len} ${reads} 2> read_fastx.stats \\
+                | minimap2 ${minimap2_ps} -v 0 --sam-hit-only -a -t ${task.cpus} ${mm2_index} - \\
+                > ${prefix}.minimap2.sam
 
-        nbases=\$(awk 'NR == 1 { printf "%d", \$3 }' read_fastx.stats)
+            nbases=\$(awk 'NR == 1 { printf "%d", \$3 }' read_fastx.stats)
 
-        metaphlan \\
-            ${prefix}.minimap2.sam \\
-            --input_type sam \\
-            --long_reads \\
-            --nbases \$nbases \\
-            --db_dir ${db} \\
-            --index ${index} \\
-            --nproc ${task.cpus} \\
-            --tmp_dir . \\
-            -o ${prefix}_metaphlan.txt \\
-            ${args} \\
-            1> ${prefix}.metaphlan.log 2>&1
+            metaphlan \\
+                ${prefix}.minimap2.sam \\
+                --input_type sam \\
+                --long_reads \\
+                --nbases \$nbases \\
+                --db_dir ${db} \\
+                --index ${index} \\
+                --nproc ${task.cpus} \\
+                --tmp_dir . \\
+                -o ${prefix}_metaphlan.txt \\
+                ${args} \\
+                1> ${prefix}.metaphlan.log 2>&1
 
-        rm -f ${prefix}.minimap2.sam
+            rm -f ${prefix}.minimap2.sam
+            test -s ${prefix}_metaphlan.txt
+        else
+            ${no_reads}
+        fi
         """
     }
     else {
@@ -78,17 +91,23 @@ process METAPHLAN_PROFILE {
         // them as independent reads rather than as a pair.
         def read_arg = meta.single_end ? "${reads}" : "${reads[0]},${reads[1]}"
         """
-        metaphlan \\
-            ${read_arg} \\
-            --db_dir ${db} \\
-            --index ${index} \\
-            --input_type fastq \\
-            --nproc ${task.cpus} \\
-            --tmp_dir . \\
-            --mapout ${prefix}.bowtie2.bz2 \\
-            -o ${prefix}_metaphlan.txt \\
-            ${args} \\
-            1> ${prefix}.metaphlan.log 2>&1
+        has_reads=\$(fastq_has_reads.sh ${reads})
+        if [ "\$has_reads" = yes ]; then
+            metaphlan \\
+                ${read_arg} \\
+                --db_dir ${db} \\
+                --index ${index} \\
+                --input_type fastq \\
+                --nproc ${task.cpus} \\
+                --tmp_dir . \\
+                --mapout ${prefix}.bowtie2.bz2 \\
+                -o ${prefix}_metaphlan.txt \\
+                ${args} \\
+                1> ${prefix}.metaphlan.log 2>&1
+            test -s ${prefix}_metaphlan.txt
+        else
+            ${no_reads}
+        fi
         """
     }
 

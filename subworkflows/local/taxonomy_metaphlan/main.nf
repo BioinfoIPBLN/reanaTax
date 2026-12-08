@@ -33,6 +33,17 @@ workflow TAXONOMY_METAPHLAN {
 
     METAPHLAN_PROFILE(ch_reads, ch_db, metaphlan_index, ch_mm2_index, minimap2_ps)
 
+    // A library with no reads left gets a log but no profile (see
+    // METAPHLAN_PROFILE). Said here, as Kraken2's empty samples are, rather
+    // than let it drop out of the merged table unremarked.
+    METAPHLAN_PROFILE.out.log
+        .map { meta, _logfile -> [meta.id, meta] }
+        .join(METAPHLAN_PROFILE.out.profile.map { meta, profile -> [meta.id, profile] }, remainder: true)
+        .filter { _id, _meta, profile -> profile == null }
+        .subscribe { _id, meta, _profile ->
+            log.warn("MetaPhlAn: no reads left for '${meta.id}', so it has no profile and is left out of the merged table.")
+        }
+
     // Sorted so the column order of the merged table is reproducible.
     METAPHLAN_MERGE(
         METAPHLAN_PROFILE.out.profile
