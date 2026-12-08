@@ -93,8 +93,10 @@ workflow PIPELINE_INITIALISATION {
     def ch_samplesheet = channel.empty()
 
     if (input) {
+        def samplesheet_rows = samplesheetToList(input, "${projectDir}/assets/schema_input.json")
+        checkSamplesheetFiles(samplesheet_rows)
         ch_samplesheet = channel
-            .fromList(samplesheetToList(input, "${projectDir}/assets/schema_input.json"))
+            .fromList(samplesheet_rows)
             .map { meta, fastq_1, fastq_2 ->
                 // The optional `molecule` column, lower-cased; null when absent.
                 def molecule = meta.molecule ? meta.molecule.toString().toLowerCase() : null
@@ -1638,6 +1640,40 @@ def validateInputSamplesheet(input) {
     }
 
     return [ metas[0], fastqs ]
+}
+
+//
+// Every FASTQ the samplesheet names must exist. nf-schema's `exists` keyword
+// used to check this, and it asks each path once: on 2026-12-07 four of
+// PRJEB19938's ENA https URLs failed that one request and the run stopped
+// before any task ran, though all the files were there. A local path is still
+// asked once. A remote one that is missing is asked again after 2, 4, 8 and
+// 16 s, five times in all, and the missing ones are asked together, so many
+// truly missing URLs wait 30 s in total, not 30 s each.
+//
+def checkSamplesheetFiles(rows) {
+    def paths = rows
+        .collectMany { row -> row.drop(1).findAll { value -> value instanceof Path } }
+        .unique()
+    def missing = [2, 4, 8, 16].inject(paths.findAll { path -> !path.exists() }) { still_missing, seconds ->
+        if (!still_missing.any { path -> isRemotePath(path) }) {
+            return still_missing
+        }
+        Thread.sleep(seconds * 1000L)
+        return still_missing.findAll { path -> !isRemotePath(path) || !path.exists() }
+    }
+    if (missing) {
+        def shown = missing.take(10).collect { path -> path.toUriString() }.join(', ')
+        def more = missing.size() > 10 ? ", and ${missing.size() - 10} more" : ''
+        def remote = missing.any { path -> isRemotePath(path) }
+            ? ' Remote files were asked five times over 30 s; if their server is up, run again later or download them first.'
+            : ''
+        error("Please check input samplesheet -> ${missing.size()} FASTQ file(s) do not exist: ${shown}${more}.${remote}")
+    }
+}
+
+def isRemotePath(path) {
+    return path.toUri().scheme != 'file'
 }
 
 //
