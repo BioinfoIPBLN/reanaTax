@@ -119,8 +119,8 @@ def column_totals(header, rows, cols):
     sums to the sample total. A combine_kreports table is a hierarchy, where
     every read is counted again at each of its ancestors, so the column sum is
     several times the sample total. There the root row's clade count is used
-    instead, which is the classified-read total and so matches the denominator
-    behind Bracken's `_frac`.
+    instead, which is the classified-read total, less any reads drop_taxa()
+    removed, and so matches the denominator behind Bracken's `_frac`.
     """
     lvl_type = next((i for i, h in enumerate(header) if h.strip().lower() == "lvl_type"), None)
     if lvl_type is None:
@@ -206,6 +206,88 @@ def taxid_column(header):
     return None
 
 
+def header_index(header, name):
+    return next((i for i, h in enumerate(header) if h.strip().lower() == name), None)
+
+
+def clade_parents(header, rows):
+    """The row above each row in the taxonomy, or None for a flat table.
+
+    combine_kreports writes the taxonomy depth first and indents each name two
+    spaces a level, as Kraken2's report does, so a row's parent is the nearest
+    row above it with a shallower indent. A Bracken table has no `lvl_type`
+    column and is flat.
+    """
+    name = header_index(header, "name")
+    if header_index(header, "lvl_type") is None or name is None:
+        return None
+    parents, stack = [], []
+    for index, row in enumerate(rows):
+        field = row[name] if name < len(row) else ""
+        depth = len(field) - len(field.lstrip(" "))
+        while stack and stack[-1][0] >= depth:
+            stack.pop()
+        parents.append(stack[-1][1] if stack else None)
+        stack.append((depth, index))
+    return parents
+
+
+def format_like(value, original):
+    """`value` written with as many decimals as `original` had."""
+    decimals = len(original.strip().split(".")[1]) if "." in original else 0
+    return f"{value:.{decimals}f}"
+
+
+def subtract_from_ancestors(header, rows, parents, removed):
+    """Take the reads of the removed rows out of every kept row above them.
+
+    In a combine_kreports table each row's `<s>_all` counts its whole clade, so
+    removing a species row left its genus, family and root still counting its
+    reads: a genus whose only species the drop lists condemned kept the
+    condemned reads, and the threshold divided by a root that still held the
+    host carry-over. Each removed row takes away its own `<s>_lvl` reads (the
+    reads assigned to exactly that taxon), from each row above it. A removed
+    row's kept descendants are not removed, so their reads stay in the rows
+    above, and a clade removed whole takes its whole count away. `tot_all`
+    follows the per-sample columns and `perc` is scaled with `tot_all`.
+    """
+    pairs = []
+    for column, field in enumerate(header):
+        name = field.strip()
+        if name.lower() not in ANNOTATION_COLUMNS and name.endswith("_all"):
+            lvl = header_index(header, (name[: -len("_all")] + "_lvl").lower())
+            if lvl is not None:
+                pairs.append((column, lvl))
+    tot_all, tot_lvl, perc = (header_index(header, name) for name in ("tot_all", "tot_lvl", "perc"))
+    if tot_all is not None and tot_lvl is not None:
+        pairs.append((tot_all, tot_lvl))
+    if not pairs:
+        return
+
+    # Rows are written parent first, so walking them backwards reaches every
+    # child before its parent: below[i] ends as the reads removed under row i,
+    # and row i's own reads too when it is removed itself.
+    below = [None] * len(rows)
+    for index in range(len(rows) - 1, -1, -1):
+        row = rows[index]
+        if index in removed:
+            own = [to_float(row[lvl]) if lvl < len(row) else 0.0 for _all, lvl in pairs]
+            below[index] = own if below[index] is None else [a + b for a, b in zip(below[index], own)]
+        parent = parents[index]
+        if parent is not None and below[index] is not None:
+            below[parent] = below[index] if below[parent] is None else [a + b for a, b in zip(below[parent], below[index])]
+
+    for index, row in enumerate(rows):
+        if index in removed or below[index] is None or not any(below[index]):
+            continue
+        old_total = to_float(row[tot_all]) if tot_all is not None and tot_all < len(row) else 0.0
+        for (column, _lvl), reads in zip(pairs, below[index]):
+            if column < len(row) and reads:
+                row[column] = format_like(max(to_float(row[column]) - reads, 0.0), row[column])
+        if perc is not None and tot_all is not None and max(perc, tot_all) < len(row) and old_total > 0:
+            row[perc] = format_like(to_float(row[perc]) * to_float(row[tot_all]) / old_total, row[perc])
+
+
 def drop_taxa(header, rows, taxids):
     """Split out the rows belonging to one taxon.
 
@@ -215,22 +297,37 @@ def drop_taxa(header, rows, taxids):
     the row and letting the fractions be recomputed against the remaining total
     is exact for a Bracken table, which is flat and holds each read once.
 
-    A combine_kreports table is a hierarchy, so only the taxon's own rows go;
-    its ancestors (root, Eukaryota, ...) keep their original clade counts and
-    would still include it. That table is a report, not the analysis input -
-    docs/output.md says to take Bracken downstream - so the discrepancy is
-    documented rather than papered over by rewriting ancestor rows.
+    A combine_kreports table is a hierarchy: the taxon's own rows go, and their
+    reads are taken out of every row above them (subtract_from_ancestors), so a
+    genus no longer counts the condemned species under it and the root, which
+    column_totals() divides by, no longer counts the removed reads. The
+    vectors_v2 gates score this table, so it cannot be left as a report whose
+    sums are known to be off. The root and the unclassified row are never
+    removed: they are not taxa, and the root is the denominator.
     """
     column = taxid_column(header)
     if column is None:
         print("[filter_abundance] no taxid column; --drop-taxid/--drop-taxids ignored.", file=sys.stderr)
         return rows, []
 
+    parents = clade_parents(header, rows)
+    lvl_type = header_index(header, "lvl_type")
     wanted = {str(taxid).strip() for taxid in taxids}
-    kept, dropped = [], []
-    for row in rows:
-        target = dropped if column < len(row) and row[column].strip() in wanted else kept
-        target.append(row)
+    dropped, removed, spared = [], set(), []
+    for index, row in enumerate(rows):
+        listed = column < len(row) and row[column].strip() in wanted
+        if listed and parents is not None and lvl_type < len(row) and row[lvl_type].strip().upper() in ("R", "U"):
+            spared.append(row[column].strip())
+            listed = False
+        if listed:
+            removed.add(index)
+            dropped.append(row)
+    if spared:
+        print(f"[filter_abundance] the drop lists name {', '.join(sorted(set(spared)))}: the root and the "
+              "unclassified row are not taxa and stay.", file=sys.stderr)
+    if parents is not None and removed:
+        subtract_from_ancestors(header, rows, parents, removed)
+    kept = [row for index, row in enumerate(rows) if index not in removed]
     return kept, dropped
 
 

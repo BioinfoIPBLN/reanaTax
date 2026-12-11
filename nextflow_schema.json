@@ -1693,7 +1693,7 @@
                     "default": 1,
                     "minimum": 0,
                     "description": "The negative-control level never falls below what this many reads in a typical control library would be.",
-                    "help_text": "Absence from the blanks is a bound, not a measurement: it says a taxon is under one read in each of them, not that it is at zero. Without this floor the ratio test collapses to `any reads at all` for every taxon the controls happened to miss - on the CSI-Microbes plate that left specificity flat at 86.4% however high `--control_ratio` went, because the species leaking into the uninfected wells appeared in one blank out of twelve. Setting it to 0 restores that behaviour.",
+                    "help_text": "Absence from the blanks is a bound, not a measurement: it says a taxon is under one read in each of them, not that it is at zero. Without this floor the ratio test collapses to `any reads at all` for every taxon the controls happened to miss - on the CSI-Microbes plate that left specificity flat at 86.4% however high `--control_ratio` went, because the species leaking into the uninfected wells appeared in one blank out of twelve. Setting it to 0 restores that behaviour. A control with no more than --control_ratio x this many classified reads (one read if 0) is left out as too shallow to measure a level: --control_ratio times its floor would be the whole of a sample.",
                     "fa_icon": "fas fa-ruler-horizontal"
                 },
                 "prevalence_filter": {
@@ -2071,7 +2071,7 @@
                     "type": "boolean",
                     "default": false,
                     "description": "Delete intermediates as soon as the pipeline knows nothing else reads them.",
-                    "help_text": "Two things: the per-chunk files - the chunks the library was cut into and, with --save_host_bam, the per-chunk BAMs - removed from inside the merge task once the merge has succeeded, and the downloaded FASTQs, removed once trimming and raw FastQC have both read them. Only files inside the work directory are ever removed, so a samplesheet's own FASTQs are skipped and reported rather than deleted; and the downloads are left alone under `--skip_trimming`, where they are still the working read set.\n\nOff by default because a deleted intermediate cannot be resumed: Nextflow will re-run the task that produced it, which for the downloads means fetching them again.",
+                    "help_text": "Two things: the per-chunk files - the chunks the library was cut into and, with --save_host_bam, the per-chunk BAMs - removed from inside the merge task once the merge has succeeded, and the downloaded FASTQs (and the concatenated FASTQs of a samplesheet sample with several runs), removed once trimming and raw FastQC have both read them. Only files inside the work directory are ever removed, so a samplesheet's own FASTQs are skipped and reported rather than deleted; and the downloads are left alone under `--skip_trimming`, where they are still the working read set.\n\nOff by default because a deleted intermediate cannot be resumed: Nextflow will re-run the task that produced it, which for the downloads means fetching them again.",
                     "fa_icon": "fas fa-trash"
                 }
             }

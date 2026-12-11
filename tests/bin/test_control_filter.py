@@ -151,3 +151,118 @@ def test_no_control_left_passes_the_table_through(tmp_path, run_script):
     assert (tmp_path / "cells.tsv").read_text(encoding="utf-8") == "taxid\tsample\n"
     evidence = read_tsv(tmp_path / "evidence.tsv", "taxid")
     assert {row["verdict"] for row in evidence.values()} == {"kept"}
+
+
+def write_counts_table(path, taxa, samples):
+    """A Bracken-style table from [(taxid, name, {sample: reads})]."""
+    totals = {sample: sum(counts[sample] for _taxid, _name, counts in taxa) for sample in samples}
+    header = ["name", "taxonomy_id", "taxonomy_lvl"]
+    for sample in samples:
+        header += [f"{sample}_num", f"{sample}_frac"]
+    lines = ["\t".join(header)]
+    for taxid, name, counts in taxa:
+        fields = [name, taxid, "S"]
+        for sample in samples:
+            share = counts[sample] / totals[sample] if totals[sample] else 0.0
+            fields += [str(counts[sample]), f"{share:.6f}"]
+        lines.append("\t".join(fields))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_a_control_too_shallow_to_measure_is_left_out(tmp_path, run_script):
+    """A blank of 5 reads puts a 5-read taxon at a million CPM; with it, the mean
+    control level of a taxon S1 holds at 50% is 500,000 CPM and nothing clears
+    10x that. It is left out and named, and the table is judged against the
+    deep blank alone."""
+    taxa = [
+        ("100", "Realbacter verus", {"S1": 500000, "S2": 400000, "NC1": 1, "NC2": 5}),
+        ("200", "Contaminobacter kitensis", {"S1": 500000, "S2": 600000, "NC1": 9999, "NC2": 0}),
+    ]
+    write_counts_table(tmp_path / "bracken.tsv", taxa, SAMPLES)
+
+    result = run_filter(run_script, tmp_path, "--controls", "NC1,NC2")
+
+    assert result.returncode == 0, result.stderr
+    assert "too shallow to measure a level" in result.stderr
+    assert "NC2 (5)" in result.stderr
+    evidence = read_tsv(tmp_path / "evidence.tsv", "taxid")
+    assert {row["controls"] for row in evidence.values()} == {"1"}
+    assert evidence["100"]["verdict"] == "kept"
+    assert evidence["200"]["verdict"] == "control_level_everywhere"
+
+
+def test_with_every_control_too_shallow_no_cell_is_zeroed(tmp_path, run_script):
+    """Blanks of 3 and 5 classified reads set a bar above the whole of any sample
+    (10 x one read in a 4-read blank). They say the background is low; the table
+    passes through instead of losing every taxon in every library."""
+    taxa = [
+        ("100", "Realbacter verus", {"S1": 500000, "S2": 400000, "NC1": 3, "NC2": 0}),
+        ("200", "Contaminobacter kitensis", {"S1": 500000, "S2": 600000, "NC1": 0, "NC2": 5}),
+    ]
+    write_counts_table(tmp_path / "bracken.tsv", taxa, SAMPLES)
+
+    result = run_filter(run_script, tmp_path, "--controls", "NC1,NC2")
+
+    assert result.returncode == 0, result.stderr
+    assert "no control left to judge against" in result.stderr
+    assert (tmp_path / "filtered.tsv").read_text(encoding="utf-8") == (tmp_path / "bracken.tsv").read_text(encoding="utf-8")
+    assert (tmp_path / "drop.txt").read_text(encoding="utf-8") == ""
+    assert (tmp_path / "cells.tsv").read_text(encoding="utf-8") == "taxid\tsample\n"
+
+
+def write_kreport(path, samples=SAMPLES):
+    """A combine_kreports table: real libraries of 1,000,000 classified reads, blanks of 10,000."""
+    rows = [
+        (0, "U", "0", "unclassified", {"S1": 100, "S2": 100, "NC1": 100, "NC2": 100}),
+        (0, "R", "1", "root", {"S1": 1000000, "S2": 1000000, "NC1": 10000, "NC2": 10000}),
+        (1, "D", "2", "Bacteria", {"S1": 1000000, "S2": 1000000, "NC1": 10000, "NC2": 10000}),
+        (2, "S", "100", "Realbacter verus", {"S1": 900000, "S2": 900000, "NC1": 10, "NC2": 10}),
+        (2, "S", "300", "Reagentella ubiquita", {"S1": 100000, "S2": 100000, "NC1": 9990, "NC2": 9990}),
+    ]
+    header = ["perc", "tot_all", "tot_lvl"]
+    for sample in samples:
+        header += [f"{sample}_all", f"{sample}_lvl"]
+    header += ["lvl_type", "taxid", "name"]
+    lines = [f"#Number of Samples: {len(samples)}", "#Total Number of Reads: 2020400"]
+    lines += [f"#{sample}\t{sample}.kraken2.report.txt" for sample in samples]
+    lines.append("#" + "\t".join(header))
+    for depth, lvl_type, taxid, name, counts in rows:
+        own = {sample: 0 if lvl_type in ("R", "D") else counts[sample] for sample in samples}
+        fields = ["0.0000", str(sum(counts.values())), str(sum(own.values()))]
+        for sample in samples:
+            fields += [str(counts[sample]), str(own[sample])]
+        fields += [lvl_type, taxid, "  " * depth + name]
+        lines.append("\t".join(fields))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_the_root_and_unclassified_rows_are_not_judged(tmp_path, run_script):
+    """The root is a million CPM in every library and can never be 10x the
+    blanks'. It used to be zeroed in every real sample, and the abundance filter
+    then divided that table by 1. It and the unclassified row are neither
+    zeroed, nor scored, nor listed, by the control test or by --prevalence."""
+    write_kreport(tmp_path / "bracken.tsv")
+
+    result = run_filter(run_script, tmp_path, "--controls", "NC1,NC2")
+
+    assert result.returncode == 0, result.stderr
+    lines = (tmp_path / "filtered.tsv").read_text(encoding="utf-8").splitlines()
+    root = next(line.split("\t") for line in lines if line.endswith("\tR\t1\troot"))
+    assert root[3] == "1000000"  # S1_all
+    evidence = read_tsv(tmp_path / "evidence.tsv", "taxid")
+    assert "1" not in evidence and "0" not in evidence
+    assert evidence["100"]["verdict"] == "kept"
+    assert evidence["300"]["verdict"] == "control_level_everywhere"
+    drop = (tmp_path / "drop.txt").read_text(encoding="utf-8").split()
+    assert "1" not in drop and "0" not in drop
+    with open(tmp_path / "cells.tsv", encoding="utf-8", newline="") as handle:
+        cells = {row["taxid"] for row in csv.DictReader(handle, delimiter="\t")}
+    assert "1" not in cells and "0" not in cells
+
+    # Every library holds the root, so --prevalence called it ubiquitous.
+    result = run_filter(run_script, tmp_path, "--prevalence", 1.0)
+
+    assert result.returncode == 0, result.stderr
+    drop = (tmp_path / "drop.txt").read_text(encoding="utf-8").split()
+    assert "1" not in drop and "0" not in drop
+    assert "100" in drop

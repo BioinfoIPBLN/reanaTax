@@ -17,7 +17,10 @@ cut-offs that clinical studies validate are calibrated for their own assays.
 
 Both layouts the pipeline writes are read: Bracken's combined table (`<s>_num`
 counts) and combine_kreports' (`<s>_all` clade counts, so an internal node's
-RPM includes its descendants', as its count does).
+RPM includes its descendants', as its count does). Both count a read pair once,
+and fastp's total counts both mates, so the pipeline runs them with
+`--fragments` (conf/modules.config): for a paired library the unit is pairs per
+million pairs. Without it, every paired-end value was half what it should be.
 
 PRISM's reads matrix is the third layout (`--sample-columns`: one bare column
 per sample), and its authors scale it by the host instead of the library:

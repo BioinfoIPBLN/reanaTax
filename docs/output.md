@@ -229,7 +229,7 @@ This is the only step whose verdict is **per library rather than per taxon**, an
 
 The rewritten tables themselves are not published: they are intermediates that the abundance filter reads, and two tables in one directory differing only in which cells are zero would be a trap. `kraken2/` and `bracken/` hold the published before-and-after as usual, and the evidence table says which cells went.
 
-Exact on the Bracken table, which is flat and holds each read once. On the `combine_kreports` hierarchy a zeroed clade leaves its ancestors' clade counts stale — the same limitation `--drop_host_taxon` carries, with the same answer: take Bracken downstream.
+Exact on the Bracken table, which is flat and holds each read once. On the `combine_kreports` hierarchy a zeroed cell is not taken out of the rows above it: a genus keeps, in that library, the reads of a species zeroed under it. Taxa removed by a drop list (`--drop_host_taxon`, the minimizer filter, the control filter's `control_drop.txt` and the rest) are taken out of every row above them, and out of the root the abundance filter divides by; that used to leave the ancestors' counts stale too. The root and the unclassified row are never judged or removed.
 
 The control libraries are never filtered — a control cannot be judged against itself — and stay in the table as columns. Exclude them downstream, or with `--da_samples_to_drop`.
 
@@ -377,7 +377,7 @@ See [usage](usage.md#diversity-and-what-explains-it---run_diversity) for the cav
 
 **What `_frac` means in the filtered tables.** A taxon's reads over the sample's Bracken reads, less the reads of every taxon a drop list removed (host, host clade, evidence filters, PRISM, gene diversity) and of every cell the negative-control filter zeroed. Those are judged not to be the sample's microbes, so they leave the denominator. The abundance thresholds (`--min_rel_abundance`, `--min_reads`) do not change it: a taxon too sparse to keep is not shown to be absent, so a filtered column sums to less than 1 by the share of the sparse taxa, and a kept taxon's fraction does not grow because its neighbours were sparse. The same denominator carries through every later pass, so a taxon has the same fraction in `bracken_combined_<level>.filtered.tsv` and in the PRISM- and gene-diversity-filtered tables unless the later pass dropped something.
 
-`*.rpm_total.tsv` (unless `--skip_read_accounting`) is the filtered table again with every count as reads per million of the **whole library**: divided by the sample's trimmed reads from the read accounting, not by what was classified or kept. The fractions above are shares of the microbial reads, which in host RNA-seq hides the scale - one read can be 1% of what is left. It is a unit, not a filter.
+`*.rpm_total.tsv` (unless `--skip_read_accounting`) is the filtered table again with every count as reads per million of the **whole library**: divided by the sample's trimmed reads from the read accounting, not by what was classified or kept. Kraken2 and Bracken count a read pair once, so for a paired library the trimmed reads are halved and the unit is pairs per million pairs. The fractions above are shares of the microbial reads, which in host RNA-seq hides the scale - one read can be 1% of what is left. It is a unit, not a filter.
 
 ### Krona
 

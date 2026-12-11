@@ -5,6 +5,7 @@
 */
 include { FASTQ_DOWNLOAD_FASTQDL    } from '../subworkflows/local/fastq_download_fastqdl'
 include { CLEANUP_INTERMEDIATES     } from '../modules/local/cleanup/main'
+include { CAT_FASTQ                 } from '../modules/nf-core/cat/fastq/main'
 include { FASTQ_QC_TRIM             } from '../subworkflows/local/fastq_qc_trim'
 include { PREPARE_HOST_REFERENCE as PREPARE_HOST_REFERENCE_UNIVEC } from '../subworkflows/local/prepare_host_reference'
 include { HOST_DEPLETION_HISAT2 as HOST_DEPLETION_UNIVEC } from '../subworkflows/local/host_depletion_hisat2'
@@ -110,9 +111,25 @@ workflow REANATAX {
         params.group_runs_by,
     )
 
+    //
+    // MODULE: Concatenate the runs of a sample the samplesheet names on more
+    // than one row, as downloaded runs already are. Until 2026-12-11 the rows
+    // reached fastp as one list of every file, and fastp reads the first pair
+    // only: a paired-end sample was analysed on its first run, with no warning
+    // (nine vectors_v2 studies, up to four runs a sample). A single-end sample
+    // with several runs failed at fastp.
+    //
+    def ch_samplesheet_runs = ch_samplesheet.branch { meta, reads ->
+        merge: reads.size() > (meta.single_end ? 1 : 2)
+        single: true
+    }
+    CAT_FASTQ(ch_samplesheet_runs.merge)
+    def ch_samplesheet_merged = CAT_FASTQ.out.reads.map { meta, reads -> [meta, reads instanceof List ? reads : [reads]] }
+
     // --long_reads marks every library with its platform; without it, an
     // archive run from a long-read instrument stops the run here.
-    def ch_raw_reads = ch_samplesheet
+    def ch_raw_reads = ch_samplesheet_runs.single
+        .mix(ch_samplesheet_merged)
         .mix(FASTQ_DOWNLOAD_FASTQDL.out.reads)
         .map { meta, reads -> longReadLibrary(meta, reads, params.long_reads) }
 
@@ -173,10 +190,12 @@ workflow REANATAX {
     // --cleanup_intermediates: drop the downloaded FASTQ once trimming and raw
     // FastQC have both read it.
     //
-    // Only the DOWNLOADED reads, never the samplesheet's. A downloaded FASTQ is
-    // a copy of something still in the archive and the pipeline can fetch it
-    // again; a samplesheet's FASTQ is the user's own file, and the module
-    // refuses to touch anything outside the work directory in any case. The
+    // Only the DOWNLOADED reads and the runs CAT_FASTQ concatenated above,
+    // never a samplesheet's own files. A downloaded FASTQ is a copy of
+    // something still in the archive and the pipeline can fetch it again; a
+    // concatenated one is a copy of the samplesheet's files; a samplesheet's
+    // FASTQ is the user's own file, and the module refuses to touch anything
+    // outside the work directory in any case. The
     // join on `raw_finished` is what makes the deletion wait, and that channel
     // is empty when trimming is skipped - the raw reads are then the working
     // read set, and nothing here is finished with them.
@@ -186,6 +205,7 @@ workflow REANATAX {
             // Keyed on the id, not the whole meta: --read2_only changes
             // single_end between the download and the trimming.
             FASTQ_DOWNLOAD_FASTQDL.out.reads
+                .mix(ch_samplesheet_merged)
                 .map { meta, reads -> [meta.id, meta, reads] }
                 .join(FASTQ_QC_TRIM.out.raw_finished.map { meta, sentinels -> [meta.id, sentinels] })
                 .map { _id, meta, reads, sentinels -> [meta, reads, sentinels] },

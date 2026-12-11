@@ -86,7 +86,9 @@ TREATMENT_REP1,AEG588A4_S4_L003_R1_001.fastq.gz,
 | `fastq_1` | Full path to the FASTQ file for read 1. Must end `.fastq.gz` or `.fq.gz`.                              |
 | `fastq_2` | Full path to the FASTQ file for read 2. Leave empty for single-end data.                               |
 
-All runs of one sample must have the same endedness.
+All runs of one sample must have the same endedness. Their files are concatenated
+before trimming, read 1 with read 1 and read 2 with read 2, in the order of the
+rows, as the runs of an accession are with `--input_accessions`.
 
 **Every FASTQ is checked before the run starts.** A local path is checked once.
 A URL (`https://`, `ftp://`, `s3://`, ...) that does not answer is asked again
@@ -629,7 +631,8 @@ can prove nothing else reads it:
   of the script rather than of a channel join — `set -e` is in effect, so a
   failed merge never reaches those lines. Only with `--hisat2_chunk_size`, since
   otherwise there are no chunks.
-- **The downloaded FASTQs**, once trimming and raw FastQC have both read them.
+- **The downloaded FASTQs**, and the concatenated FASTQs of a samplesheet
+  sample with several runs, once trimming and raw FastQC have both read them.
   Ordering is enforced by data: the cleanup task takes those tasks' _outputs_ as
   inputs, so it cannot be scheduled before them.
 
@@ -1880,6 +1883,22 @@ reads at all" for every taxon the controls happened to miss — which on a
 species-level table is most of them. Left at 0, the table above stays flat at
 86.4% specificity however high `--control_ratio` goes, because the species that
 leaked into the uninfected wells appeared in one blank out of twelve.
+
+**A blank too shallow to measure a level is left out.** Levels are counts per
+million classified reads, so one read in a blank of 5 classified reads is
+200,000 CPM, and the floor, one read in a control of the controls' mean depth,
+rises the same way. A blank with no more than `--control_ratio` ×
+`--control_floor_reads` classified reads (10 by default) sets a bar above the
+whole of any sample, so until 2026-12-11 it zeroed every taxon in every
+library. Such a blank is now left out and named in the task's log, like a blank
+with no classified reads; with none left, no cell is zeroed. A blank of a few
+hundred classified reads still sets a strict bar: one read in it is thousands of
+CPM.
+
+**The root and the unclassified row of the Kraken2 report are not judged.** The
+root holds every classified read, so it could never reach `--control_ratio`
+times the blanks' level; it was zeroed in every sample, and the abundance filter,
+which divides by the root, then stopped filtering the Kraken2 table.
 
 Note that **only the failing cells are zeroed**; a taxon that fails in _every_
 library leaves by the usual route, as a taxid the abundance filter removes. The

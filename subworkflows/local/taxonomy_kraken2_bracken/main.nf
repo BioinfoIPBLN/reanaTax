@@ -415,9 +415,10 @@ workflow TAXONOMY_KRAKEN2_BRACKEN {
     // left; the taxa it condemns everywhere still leave by the usual list.
     //
     // Exact on a Bracken table, which is flat and holds each read once. On the
-    // combine_kreports hierarchy a zeroed clade leaves its ancestors' clade
-    // counts stale - the same limitation drop_taxa() already documents, and
-    // the same answer: docs/output.md says to take Bracken downstream.
+    // combine_kreports hierarchy a zeroed cell is not taken out of the rows
+    // above it, so a genus keeps the reads of a species zeroed under it in that
+    // library. Taxa the drop lists remove are taken out of their ancestors
+    // (drop_taxa() in bin/filter_abundance.py); a zeroed cell is not yet.
     //
     //
     // MODULE: What the assembly says, which is the one thing read counts cannot.

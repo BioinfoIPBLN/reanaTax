@@ -113,3 +113,116 @@ def test_fractions_keep_one_denominator_across_passes(tmp_path, run_script):
     # 10,000 reads, 995 dropped: the sparse taxon's 5 stay in the denominator.
     assert float(pass2["1001"]["S1_frac"]) == pytest.approx(6000 / 9005)
     assert float(pass2["1002"]["S1_frac"]) == pytest.approx(3000 / 9005)
+
+
+def write_kreport_table(path, samples, rows, total_reads):
+    """A combine_kreports table: preamble, '#'-prefixed header, names indented two spaces a level."""
+    header = ["perc", "tot_all", "tot_lvl"]
+    for sample in samples:
+        header += [f"{sample}_all", f"{sample}_lvl"]
+    header += ["lvl_type", "taxid", "name"]
+    lines = [f"#Number of Samples: {len(samples)}", f"#Total Number of Reads: {total_reads}"]
+    lines += [f"#{sample}\t{sample}.kraken2.report.txt" for sample in samples]
+    lines.append("#" + "\t".join(header))
+    for depth, lvl_type, taxid, name, counts in rows:
+        tot_all = sum(counts[sample][0] for sample in samples)
+        tot_lvl = sum(counts[sample][1] for sample in samples)
+        fields = [f"{100 * tot_all / total_reads:.4f}", str(tot_all), str(tot_lvl)]
+        for sample in samples:
+            fields += [str(counts[sample][0]), str(counts[sample][1])]
+        fields += [lvl_type, taxid, "  " * depth + name]
+        lines.append("\t".join(fields))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def read_kreport_table(path):
+    """{taxid: {column: value}} from a combine_kreports table, header found as its last '#' line."""
+    lines = [line.rstrip("\n") for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    leading = 0
+    while lines[leading].startswith("#"):
+        leading += 1
+    header = lines[leading - 1].lstrip("#").split("\t")
+    rows = [dict(zip(header, line.split("\t"))) for line in lines[leading:]]
+    return {row["taxid"]: row for row in rows}
+
+
+def test_dropped_rows_leave_the_rows_above_them_in_a_kraken2_table(tmp_path, run_script):
+    """In a combine_kreports table a removed taxon's reads are taken out of every
+    row above it, the root included, so a genus no longer counts a condemned
+    species and the threshold divides by what is left. A sparse species that
+    is under 1% of a host-swollen root clears 1% of the root without the host.
+    The root is never removed, even when a list names it."""
+    samples = ["S1", "S2"]
+    rows = [
+        (0, "U", "0", "unclassified", {"S1": (200, 200), "S2": (200, 200)}),
+        (0, "R", "1", "root", {"S1": (1005, 0), "S2": (1000, 0)}),
+        (1, "R1", "131567", "cellular organisms", {"S1": (1005, 0), "S2": (1000, 0)}),
+        (2, "D", "2", "Bacteria", {"S1": (405, 0), "S2": (400, 0)}),
+        (3, "G", "1000", "Alphagenus", {"S1": (405, 100), "S2": (400, 100)}),
+        (4, "S", "1001", "Alphagenus verus", {"S1": (200, 200), "S2": (250, 250)}),
+        (4, "S", "1002", "Alphagenus condemnatus", {"S1": (100, 100), "S2": (50, 50)}),
+        (4, "S", "1003", "Alphagenus rarus", {"S1": (5, 5), "S2": (0, 0)}),
+        (2, "D", "2759", "Eukaryota", {"S1": (600, 0), "S2": (600, 0)}),
+        (3, "S", "7159", "Aedes aegypti", {"S1": (600, 600), "S2": (600, 600)}),
+    ]
+    table = tmp_path / "kraken2_combined_report.txt"
+    write_kreport_table(table, samples, rows, total_reads=2405)
+    drop = tmp_path / "drop.txt"
+    drop.write_text("7159\n1002\n1\n", encoding="utf-8")
+
+    result = run_script(
+        "filter_abundance.py",
+        "--input", table,
+        "--output", tmp_path / "filtered.tsv",
+        "--removed", tmp_path / "removed.tsv",
+        "--drop-taxids", drop,
+        "--min-rel-abundance", 0.01,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "the root and the unclassified row are not taxa" in result.stderr
+    kept = read_kreport_table(tmp_path / "filtered.tsv")
+    assert set(kept) == {"0", "1", "131567", "2", "1000", "1001", "1003"}
+    # 1005 - 600 (host) - 100 (condemned) in S1, 1000 - 600 - 50 in S2.
+    for taxid in ("1", "131567"):
+        assert (kept[taxid]["S1_all"], kept[taxid]["S2_all"]) == ("305", "350")
+    assert (kept["1000"]["S1_all"], kept["1000"]["S2_all"]) == ("305", "350")
+    assert (kept["1000"]["S1_lvl"], kept["1000"]["S2_lvl"]) == ("100", "100")
+    assert kept["1"]["tot_all"] == "655"
+    assert float(kept["1"]["perc"]) == pytest.approx(100 * 655 / 2405, abs=1e-3)
+    # Rows nothing was removed under are left as they were.
+    assert kept["1001"]["S1_all"] == "200"
+    assert kept["0"]["S1_all"] == "200"
+    # 5 / 305 clears 1%; against the 1005 that still held the host it did not.
+    assert kept["1003"]["S1_all"] == "5"
+    assert (tmp_path / "filtered.tsv").read_text(encoding="utf-8").startswith("#Number of Samples: 2\n")
+
+    removed = {}
+    with open(tmp_path / "removed.tsv", encoding="utf-8", newline="") as handle:
+        for row in csv.DictReader(handle, delimiter="\t"):
+            removed[row["taxid"]] = row
+    # The host and the condemned species, as they were; Eukaryota, emptied, by the threshold.
+    assert set(removed) == {"7159", "1002", "2759"}
+    assert removed["7159"]["S1_all"] == "600"
+    assert removed["2759"]["S1_all"] == "0"
+
+
+def test_a_flat_bracken_table_is_not_read_as_a_hierarchy(tmp_path, run_script):
+    """Bracken's table has no lvl_type column: dropping a row changes no other row's counts."""
+    table = tmp_path / "bracken_combined.tsv"
+    table.write_text("\n".join("\t".join(row) for row in [HEADER] + ROWS) + "\n", encoding="utf-8")
+    drop = tmp_path / "drop.txt"
+    drop.write_text("9606\n", encoding="utf-8")
+
+    result = run_script(
+        "filter_abundance.py",
+        "--input", table,
+        "--output", tmp_path / "filtered.tsv",
+        "--drop-taxids", drop,
+        "--min-rel-abundance", 0,
+    )
+
+    assert result.returncode == 0, result.stderr
+    with open(tmp_path / "filtered.tsv", encoding="utf-8", newline="") as handle:
+        kept = {row["taxonomy_id"]: row for row in csv.DictReader(handle, delimiter="\t")}
+    assert [kept[taxid]["S1_num"] for taxid in ("1001", "1002", "1003")] == ["300", "100", "100"]

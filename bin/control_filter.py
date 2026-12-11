@@ -184,7 +184,9 @@ def main():
                              "control has NOT been shown to be at zero - only below the "
                              "detection limit - and treating the two as the same lets any "
                              "taxon the blanks happened to miss clear any ratio on two reads. "
-                             "0 disables, and restores that hole.")
+                             "0 disables, and restores that hole. A control with no more than "
+                             "--ratio x this many classified reads (1 read if 0) is left out as too "
+                             "shallow to measure a level.")
     parser.add_argument("--min-reads", type=float, default=2,
                         help="a cell also needs this many reads before the ratio is consulted. "
                              "A single read cannot clear any margin meaningfully, and a taxon "
@@ -222,6 +224,19 @@ def main():
     count_cols = [entry["count"] for entry in samples.values()]
     totals = column_totals(header, rows, count_cols)
 
+    # A control too shallow to measure anything is left out, as a control with
+    # no classified reads already is upstream. Its detection limit is one read
+    # over its own depth, so in a blank of a few classified reads one read is a
+    # level of 100,000 CPM or more, and the floor below - one read in a control
+    # of typical depth - rises the same way. At --ratio x --floor-reads
+    # classified reads (10 by default) or fewer, --ratio times that is the
+    # whole of a sample's classified reads, which no cell can exceed: the filter
+    # zeroed every taxon in every library, more surely the cleaner the blank.
+    # Such a blank says the background is low, not where it lies.
+    shallow_limit = args.ratio * max(args.floor_reads, 1.0)
+    shallow = [name for name in controls if totals[samples[name]["count"]] <= shallow_limit]
+    controls = [name for name in controls if name not in shallow]
+
     def cpm(row, column):
         if column >= len(row):
             return 0.0
@@ -245,6 +260,7 @@ def main():
         return row[taxid_col].strip() if taxid_col is not None and taxid_col < len(row) else ""
 
     name_col = next((i for i, h in enumerate(header) if h.strip().lower() == "name"), None)
+    lvl_type_col = next((i for i, h in enumerate(header) if h.strip().lower() == "lvl_type"), None)
     n_libraries = len(samples)
     prevalence_floor = args.prevalence * n_libraries if args.prevalence > 0 else None
 
@@ -257,6 +273,16 @@ def main():
                 if reads(row, samples[name]["count"]) >= args.prevalence_min_reads]
         row_reads = sum(reads(row, entry["count"]) for entry in samples.values())
         total_reads += row_reads
+
+        # The root and the unclassified row of a Kraken2 table are not taxa,
+        # and neither test can mean anything for them. The root holds every
+        # classified read, a million CPM in every library, so it can never be
+        # --ratio times the controls' level; it was zeroed in every real
+        # sample, and the abundance filter, which divides by the root, then
+        # divided by 1 and stopped filtering that table. Under --prevalence it
+        # was "ubiquitous" and went on the drop list.
+        if lvl_type_col is not None and lvl_type_col < len(row) and row[lvl_type_col].strip().upper() in ("R", "U"):
+            continue
 
         # Bound before the branch, because a row condemned by --prevalence never
         # reaches the control test and the evidence row is written for every
@@ -383,8 +409,16 @@ def main():
         f"[control_filter] {len(rows)} taxa: {summary}. "
         + (
             f"{len(absent)} control(s) not in this table, left out upstream: {', '.join(absent)}"
-            + ("; no control left to judge against, no cell zeroed. " if not controls else ". ")
+            + ("; no control left to judge against, no cell zeroed. " if not controls and not shallow else ". ")
             if absent
+            else ""
+        )
+        + (
+            f"{len(shallow)} control(s) left out as too shallow to measure a level, with at most "
+            f"{shallow_limit:g} classified reads (--ratio x --floor-reads): "
+            + ", ".join(f"{name} ({totals[samples[name]['count']]:.0f})" for name in shallow)
+            + ("; no control left to judge against, no cell zeroed. " if not controls else ". ")
+            if shallow
             else ""
         )
         + (
