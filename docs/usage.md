@@ -174,6 +174,25 @@ UMI bases with it and leave STARsolo a read shorter than the barcode it expects.
 STARsolo clips the cDNA read's tail by itself. `--trim_poly_x false` turns it
 off everywhere.
 
+**Settings that cut the barcode read are refused under `--single_cell`.** fastp
+has no per-mate switch for quality trimming or for its length and complexity
+filters, so what `--fastp_args` asks of the cDNA read it also does to the
+barcode read, which STARsolo reads by position. `--cut_front`, `--cut_tail`,
+`--cut_right`, `--trim_front1`, `--trim_tail1`, `--max_len1`, `--trim_poly_x`,
+`--low_complexity_filter` and `--trim_low_complexity` stop the run before it
+starts, and so does a `--length_required` longer than the bases the chemistry
+reads from the barcode read: 26 for 10x v2, 28 for 10x v3 and v4, 72 for
+gexscope-v2. On PRJNA503437 (10x 3' v2, a 26-base barcode read), bulk settings
+with `--length_required 35` removed all 266 M pairs, and fastp exited 0.
+
+**A library that trimming empties is named.** fastp exits 0 when it keeps no
+reads. The run then warns, naming the sample and the reasons fastp gives, and
+the library goes on as an empty one. FastQC is not run on it: fastp writes an
+empty library as one empty gzip member per output chunk, and FastQC reads each
+member by recursion and overflowed its stack on that of PRJNA503437 (265,938
+empty members in its first 6 MB). A blank that was all adapter
+dimers can end there; a deep library should not.
+
 ## Removing rRNA (optional)
 
 `--remove_rrna` runs SortMeRNA and removes every read that matches its rRNA
@@ -1345,6 +1364,30 @@ v2, with `737K-august-2016.txt`) and `10x5v3` (GEM-X 5' v3, with
 `3M-5pgex-jan-2023.txt`). Their cDNA read is antisense to the transcript, so
 these presets also count with `--soloStrand Reverse`. Run as a 3' kit, a 5'
 library completes with almost no reads in genes and next to no cells called.
+
+**Barcodes in pieces** (Singleron GEXSCOPE). `--sc_chemistry gexscope-v2` reads
+the barcode as three 9-base pieces separated by 16-base linkers, then a 12-base
+UMI: read 1 is `C9 L16 C9 L16 C9 L1 U12`, CeleScope's pattern for the kit, and
+the read 1 of PRJNA1287547 matches it. STARsolo runs under
+`--soloType CB_UMI_Complex` and matches each piece to its own whitelist with one
+mismatch allowed (`--soloCBmatchWLtype 1MM`; STAR accepts only `Exact` or `1MM`
+there):
+
+```bash
+--single_cell --sc_chemistry gexscope-v2 --sc_whitelist bc1.txt,bc2.txt,bc3.txt --host ... --gtf ... --kraken2_db ... --kraken2_save_readclassifications
+```
+
+The whitelists are `bc1.txt`, `bc2.txt` and `bc3.txt` from CeleScope's
+`celescope/data/chemistry/GEXSCOPE-V2/`, in that order. Another layout in pieces
+takes `--sc_chemistry custom` with `--sc_cb_position`, one STARsolo anchor per
+piece (`0_0_0_8 0_25_0_33 0_50_0_58` for gexscope-v2), `--sc_umi_position`
+(`0_60_0_71`) and one whitelist per piece, with different file names because
+they are staged side by side. CeleScope's GEXSCOPE-V1 (`C8 L16 C8 L16 C8 L1 U12`)
+uses one list for all three pieces, so it is given three times under three
+names. Pieces placed relative to an adapter need `--soloAdapterSequence` in
+`--sc_star_args`. That is the kind of option `--sc_star_args` can add: STAR
+stops on an option given twice, and the pipeline already sets the geometry,
+`--soloType` and `--soloCBmatchWLtype`.
 
 ### How the two halves stay consistent
 

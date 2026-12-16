@@ -18,6 +18,7 @@
 
 include { STARSOLO          } from '../../../modules/local/starsolo/align/main'
 include { STARSOLO_UNMAPPED } from '../../../modules/local/starsolo/unmapped/main'
+include { commaList         } from '../utils_nfcore_reanatax_pipeline'
 
 workflow SINGLECELL_STARSOLO {
 
@@ -25,12 +26,17 @@ workflow SINGLECELL_STARSOLO {
     ch_reads // channel: [ val(meta), [ barcode_fastq, cdna_fastq ] ]
     ch_index // channel: [ val(meta), path(star_index) ]
     ch_gtf // channel: [ val(meta), path(gtf) ]
-    whitelist // string: barcode whitelist path, or 'None'
+    whitelist // string: barcode whitelist path, several comma-separated (one per barcode piece), or 'None'
 
     main:
 
-    def ch_whitelist = whitelist && whitelist.toString().toLowerCase() != 'none'
-        ? channel.value(file(whitelist, checkIfExists: true))
+    // One file, or one per piece of a barcode in pieces (--sc_cb_position),
+    // comma-separated and kept in order: STARsolo pairs the n-th whitelist
+    // with the n-th position. A single whitelist is passed as before, as a
+    // file rather than a list of one.
+    def whitelists = commaList(whitelist)
+    def ch_whitelist = whitelists && whitelists[0].toLowerCase() != 'none'
+        ? channel.value(whitelists.size() == 1 ? file(whitelists[0], checkIfExists: true) : whitelists.collect { entry -> file(entry, checkIfExists: true) })
         : channel.value([])
 
     // .first() on both, and it is not cosmetic. PREPARE_HOST_REFERENCE emits

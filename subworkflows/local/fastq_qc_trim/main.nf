@@ -7,6 +7,7 @@ include { FASTQC as FASTQC_RAW  } from '../../../modules/nf-core/fastqc/main'
 include { FASTQC as FASTQC_TRIM } from '../../../modules/nf-core/fastqc/main'
 include { FASTP                 } from '../../../modules/nf-core/fastp/main'
 include { FASTPLONG             } from '../../../modules/local/fastplong/main'
+include { trimmedReadCounts     } from '../utils_nfcore_reanatax_pipeline'
 
 workflow FASTQ_QC_TRIM {
 
@@ -56,8 +57,31 @@ workflow FASTQ_QC_TRIM {
         ch_trimmed = FASTP.out.reads.map { meta, reads -> [meta, reads instanceof List ? reads : [reads]] }
     }
 
+    //
+    // A library that trimming emptied goes on as an empty library, and is named.
+    //
+    // fastp exits 0 when it keeps no reads at all, so nothing else stops the
+    // run. That is right for a blank control that was all adapter dimers, and
+    // wrong for a deep library cut by a setting that does not fit it; the
+    // warning is where the two are told apart. FastQC is not run on it: fastp
+    // writes an empty library as one empty gzip member per output chunk, and
+    // FastQC reads each member by recursion: on PRJNA503437 (265,938 empty
+    // members in the first 6 MB) it overflowed its stack and hid the real
+    // cause behind a Java stack trace.
+    //
     if (!skip_trimming && !skip_fastqc) {
-        FASTQC_TRIM(ch_trimmed)
+        def ch_trimmed_nonempty = ch_trimmed
+            .join(ch_fastp_json)
+            .filter { meta, _reads, json ->
+                def counts = trimmedReadCounts(json)
+                if (counts.after == 0) {
+                    def why = counts.removed.collect { reason, count -> "${reason.replace('_', ' ')}: ${count}" }.join(', ')
+                    log.warn("Trimming kept none of the ${counts.before} reads of '${meta.id}'${why ? " (${why})" : ''}. It goes on as an empty library and FastQC is not run on it. If it is not a blank, check --fastp_args against its read lengths.")
+                }
+                counts.after != 0
+            }
+            .map { meta, reads, _json -> [meta, reads] }
+        FASTQC_TRIM(ch_trimmed_nonempty)
         ch_multiqc_files = ch_multiqc_files.mix(FASTQC_TRIM.out.zip.map { _meta, zip -> zip })
     }
 

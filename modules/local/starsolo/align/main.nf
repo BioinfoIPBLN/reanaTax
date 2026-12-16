@@ -49,6 +49,9 @@ process STARSOLO {
     tuple val(meta), path(reads, stageAs: 'input/*')
     tuple val(meta2), path(index)
     tuple val(meta3), path(gtf)
+    // One file, or one per piece of a barcode in pieces, in the order of
+    // --soloCBposition; several are staged side by side and interpolate
+    // space-separated, which is how --soloCBwhitelist takes them.
     path whitelist
 
     output:

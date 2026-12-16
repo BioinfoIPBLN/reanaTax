@@ -275,7 +275,7 @@
                 "fastp_args": {
                     "type": "string",
                     "description": "Replace the default fastp arguments (`--detect_adapter_for_pe`).",
-                    "help_text": "`--trim_poly_x` and `--trim_low_complexity` are appended to whatever this holds.",
+                    "help_text": "`--trim_poly_x` and `--trim_low_complexity` are appended to whatever this holds. With --single_cell, options that cut or filter the barcode read are refused, because fastp applies them to both mates: quality trimming (--cut_front, --cut_tail, --cut_right), --trim_front1, --trim_tail1, --max_len1, --trim_poly_x, --low_complexity_filter, and a --length_required longer than the bases the chemistry reads from the barcode read.",
                     "fa_icon": "fas fa-terminal"
                 },
                 "fastplong_args": {
@@ -1351,7 +1351,7 @@
                 "trim_low_complexity": {
                     "type": "boolean",
                     "description": "Discard low-complexity reads in fastp.",
-                    "help_text": "Homopolymer and near-homopolymer reads - poly-A tails, poly-G from two-colour chemistry - classify to whatever genome happens to hold that run, which is how a low-complexity artefact becomes a confident species call. SAHMI applies the same idea at its own quantitation step. Off by default because it removes reads, and a read removed at trimming is invisible to every count downstream. Appended to --fastp_args rather than replacing it.",
+                    "help_text": "Homopolymer and near-homopolymer reads - poly-A tails, poly-G from two-colour chemistry - classify to whatever genome happens to hold that run, which is how a low-complexity artefact becomes a confident species call. SAHMI applies the same idea at its own quantitation step. Off by default because it removes reads, and a read removed at trimming is invisible to every count downstream. Appended to --fastp_args rather than replacing it. Refused with --single_cell, where fastp would judge the barcode read's complexity too.",
                     "fa_icon": "fas fa-filter"
                 },
                 "low_complexity_threshold": {
@@ -1383,15 +1383,15 @@
                 "sc_chemistry": {
                     "type": "string",
                     "default": "10xv3",
-                    "enum": ["10xv2", "10xv3", "10xv4", "10x5v2", "10x5v3", "custom"],
+                    "enum": ["10xv2", "10xv3", "10xv4", "10x5v2", "10x5v3", "gexscope-v2", "custom"],
                     "description": "Barcode geometry preset.",
-                    "help_text": "3' kits: 10xv2 = CB 16 / UMI 10; 10xv3 and 10xv4 = CB 16 / UMI 12. 5' kits: 10x5v2 (5' v1, v1.1 and v2) = CB 16 / UMI 10; 10x5v3 (GEM-X 5' v3) = CB 16 / UMI 12. The 5' presets also count with --soloStrand Reverse, because their cDNA read is antisense; a 5' library run as 3' finds almost no cells. `custom` requires --sc_cb_len, --sc_umi_start and --sc_umi_len. Getting the geometry wrong produces a run that completes with almost every barcode unmatched, which is easy to miss.",
+                    "help_text": "3' kits: 10xv2 = CB 16 / UMI 10; 10xv3 and 10xv4 = CB 16 / UMI 12. 5' kits: 10x5v2 (5' v1, v1.1 and v2) = CB 16 / UMI 10; 10x5v3 (GEM-X 5' v3) = CB 16 / UMI 12. The 5' presets also count with --soloStrand Reverse, because their cDNA read is antisense; a 5' library run as 3' finds almost no cells. Singleron: gexscope-v2 = three 9-base barcode pieces between 16-base linkers, then a 12-base UMI (read 1 C9 L16 C9 L16 C9 L1 U12), run under STARsolo's CB_UMI_Complex with one whitelist per piece. `custom` requires --sc_cb_len, --sc_umi_start and --sc_umi_len for a barcode in one piece, or --sc_cb_position and --sc_umi_position for one in several. Getting the geometry wrong produces a run that completes with almost every barcode unmatched, which is easy to miss.",
                     "fa_icon": "fas fa-barcode"
                 },
                 "sc_whitelist": {
                     "type": "string",
-                    "description": "Cell barcode whitelist, or 'None' to accept every observed barcode uncorrected.",
-                    "help_text": "The whitelists ship with Cell Ranger, not with STAR, so this has to be supplied: 737K-august-2016.txt for 10xv2 and 10x5v2, 3M-february-2018.txt for 10xv3, 3M-3pgex-may-2023.txt for 10xv4, 3M-5pgex-jan-2023.txt for 10x5v3. Passing 'None' disables correction, which lets a single sequencing error in a barcode manufacture a new cell.",
+                    "description": "Cell barcode whitelist, or 'None' to accept every observed barcode uncorrected. One per piece, comma-separated, for a barcode in pieces.",
+                    "help_text": "The whitelists ship with Cell Ranger, not with STAR, so this has to be supplied: 737K-august-2016.txt for 10xv2 and 10x5v2, 3M-february-2018.txt for 10xv3, 3M-3pgex-may-2023.txt for 10xv4, 3M-5pgex-jan-2023.txt for 10x5v3. Passing 'None' disables correction, which lets a single sequencing error in a barcode manufacture a new cell. A barcode in pieces (gexscope-v2, or --sc_cb_position) takes one whitelist per piece, comma-separated, in the order of the pieces and with different file names: for gexscope-v2, bc1.txt,bc2.txt,bc3.txt from CeleScope's celescope/data/chemistry/GEXSCOPE-V2. 'None' is not accepted there, because STARsolo needs as many whitelists as pieces.",
                     "fa_icon": "fas fa-list"
                 },
                 "sc_cb_len": {
@@ -1410,12 +1410,26 @@
                     "type": "integer",
                     "minimum": 1,
                     "description": "UMI length, for --sc_chemistry custom.",
+                    "help_text": "With --sc_umi_position it is read from the position, and needed only when the UMI starts and ends on different anchors.",
+                    "fa_icon": "fas fa-ruler"
+                },
+                "sc_cb_position": {
+                    "type": "string",
+                    "description": "Positions of the pieces of a cell barcode in several pieces, as STARsolo --soloCBposition anchors (for example '0_0_0_8 0_25_0_33 0_50_0_58').",
+                    "help_text": "Each anchor is startAnchor_startPosition_endAnchor_endPosition: the anchor is 0 or 1 for the start or end of the barcode read, 2 or 3 for the start or end of the adapter (--soloAdapterSequence, through --sc_star_args), and positions are 0-based. Separated by spaces or commas. Setting it runs STARsolo under --soloType CB_UMI_Complex, matching each piece to its own whitelist with one mismatch allowed (--soloCBmatchWLtype 1MM; STAR accepts only Exact or 1MM there). Needs --sc_umi_position, --sc_chemistry custom and one --sc_whitelist per piece; --sc_chemistry gexscope-v2 sets it.",
+                    "fa_icon": "fas fa-ruler"
+                },
+                "sc_umi_position": {
+                    "type": "string",
+                    "description": "Position of the UMI for a barcode in several pieces, as a STARsolo --soloUMIposition anchor (for example '0_60_0_71').",
+                    "help_text": "Same form as --sc_cb_position. Its length becomes --soloUMIlen.",
                     "fa_icon": "fas fa-ruler"
                 },
                 "sc_solo_type": {
                     "type": "string",
                     "default": "CB_UMI_Simple",
                     "description": "STARsolo --soloType.",
+                    "help_text": "A barcode in pieces (--sc_cb_position, or --sc_chemistry gexscope-v2) is run under CB_UMI_Complex whatever this holds; CB_UMI_Complex without those positions is refused.",
                     "fa_icon": "fas fa-cog"
                 },
                 "sc_solo_features": {
@@ -1433,6 +1447,7 @@
                 "sc_star_args": {
                     "type": "string",
                     "description": "Extra arguments appended to the STARsolo command.",
+                    "help_text": "Only options the pipeline does not already set: STAR stops on an option given twice (\"duplicate parameter\"), so this cannot override the barcode geometry, --soloType or --soloCBmatchWLtype. --soloAdapterSequence, --soloStrand on a custom chemistry and the like are what it is for.",
                     "fa_icon": "fas fa-terminal"
                 },
                 "sc_min_frac": {
