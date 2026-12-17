@@ -226,3 +226,59 @@ def test_a_flat_bracken_table_is_not_read_as_a_hierarchy(tmp_path, run_script):
     with open(tmp_path / "filtered.tsv", encoding="utf-8", newline="") as handle:
         kept = {row["taxonomy_id"]: row for row in csv.DictReader(handle, delimiter="\t")}
     assert [kept[taxid]["S1_num"] for taxid in ("1001", "1002", "1003")] == ["300", "100", "100"]
+
+
+def test_a_condemned_clade_row_keeps_what_survives_beneath_it(tmp_path, run_script):
+    """A drop list condemns the reads assigned to a taxon, not its row. An evidence
+    filter can list a domain, family or genus whose species pass on their own (a
+    large clade covers little of its reference): the row then stays, holding what
+    survives beneath it, and only its own reads leave it and the rows above.
+    Removing the row took the Viruses line out of a table that kept every virus.
+    A listed clade with nothing kept beneath it goes whole, as before."""
+    samples = ["S1", "S2"]
+    rows = [
+        (0, "U", "0", "unclassified", {"S1": (200, 200), "S2": (200, 200)}),
+        (0, "R", "1", "root", {"S1": (1000, 0), "S2": (1000, 0)}),
+        (1, "D", "10239", "Viruses", {"S1": (500, 20), "S2": (400, 10)}),
+        (2, "F", "11270", "Rhabdoviridae", {"S1": (480, 30), "S2": (390, 40)}),
+        (3, "S", "11276", "Vesicular stomatitis virus", {"S1": (450, 450), "S2": (350, 350)}),
+        (1, "D", "2", "Bacteria", {"S1": (500, 0), "S2": (600, 0)}),
+        (2, "G", "1000", "Alphagenus", {"S1": (300, 50), "S2": (300, 50)}),
+        (3, "S", "1001", "Alphagenus condemnatus", {"S1": (250, 250), "S2": (250, 250)}),
+        (2, "G", "2000", "Betagenus", {"S1": (200, 0), "S2": (300, 0)}),
+        (3, "S", "2001", "Betagenus verus", {"S1": (200, 200), "S2": (300, 300)}),
+    ]
+    table = tmp_path / "kraken2_combined_report.txt"
+    write_kreport_table(table, samples, rows, total_reads=2400)
+    drop = tmp_path / "drop.txt"
+    # Viruses and Rhabdoviridae condemned as clades, their species kept; a genus
+    # condemned together with its only species.
+    drop.write_text("10239\n11270\n1000\n1001\n", encoding="utf-8")
+
+    result = run_script(
+        "filter_abundance.py",
+        "--input", table,
+        "--output", tmp_path / "filtered.tsv",
+        "--removed", tmp_path / "removed.tsv",
+        "--drop-taxids", drop,
+        "--min-rel-abundance", 0.001,
+    )
+
+    assert result.returncode == 0, result.stderr
+    kept = read_kreport_table(tmp_path / "filtered.tsv")
+    assert set(kept) == {"0", "1", "10239", "11270", "11276", "2", "2000", "2001"}
+    # The species is untouched; the rows above it hold it and nothing else.
+    assert (kept["11276"]["S1_all"], kept["11276"]["S2_all"]) == ("450", "350")
+    for taxid in ("10239", "11270"):
+        assert (kept[taxid]["S1_all"], kept[taxid]["S2_all"]) == ("450", "350")
+        assert (kept[taxid]["S1_lvl"], kept[taxid]["S2_lvl"]) == ("0", "0")
+        assert (kept[taxid]["tot_all"], kept[taxid]["tot_lvl"]) == ("800", "0")
+    # Bacteria lost the condemned genus and its species: 500 - 300, 600 - 300.
+    assert (kept["2"]["S1_all"], kept["2"]["S2_all"]) == ("200", "300")
+    # Root: 1000 - (20 + 30) - 300 in S1, 1000 - (10 + 40) - 300 in S2.
+    assert (kept["1"]["S1_all"], kept["1"]["S2_all"]) == ("650", "650")
+    assert "2 condemned clade row(s) kept" in result.stderr
+
+    with open(tmp_path / "removed.tsv", encoding="utf-8", newline="") as handle:
+        removed = {row["taxid"] for row in csv.DictReader(handle, delimiter="\t")}
+    assert removed == {"1000", "1001"}

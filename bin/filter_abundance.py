@@ -238,8 +238,12 @@ def format_like(value, original):
     return f"{value:.{decimals}f}"
 
 
-def subtract_from_ancestors(header, rows, parents, removed):
+def subtract_from_ancestors(header, rows, parents, removed, emptied=frozenset()):
     """Take the reads of the removed rows out of every kept row above them.
+
+    `emptied` rows are condemned too but stay, because something beneath them
+    was kept: they lose their own `<s>_lvl` reads, from themselves and from
+    every row above, and go on holding what survives beneath them.
 
     In a combine_kreports table each row's `<s>_all` counts its whole clade, so
     removing a species row left its genus, family and root still counting its
@@ -270,7 +274,7 @@ def subtract_from_ancestors(header, rows, parents, removed):
     below = [None] * len(rows)
     for index in range(len(rows) - 1, -1, -1):
         row = rows[index]
-        if index in removed:
+        if index in removed or index in emptied:
             own = [to_float(row[lvl]) if lvl < len(row) else 0.0 for _all, lvl in pairs]
             below[index] = own if below[index] is None else [a + b for a, b in zip(below[index], own)]
         parent = parents[index]
@@ -284,6 +288,10 @@ def subtract_from_ancestors(header, rows, parents, removed):
         for (column, _lvl), reads in zip(pairs, below[index]):
             if column < len(row) and reads:
                 row[column] = format_like(max(to_float(row[column]) - reads, 0.0), row[column])
+        if index in emptied:
+            for _all, lvl in pairs:
+                if lvl < len(row):
+                    row[lvl] = format_like(0.0, row[lvl])
         if perc is not None and tot_all is not None and max(perc, tot_all) < len(row) and old_total > 0:
             row[perc] = format_like(to_float(row[perc]) * to_float(row[tot_all]) / old_total, row[perc])
 
@@ -304,6 +312,17 @@ def drop_taxa(header, rows, taxids):
     vectors_v2 gates score this table, so it cannot be left as a report whose
     sums are known to be off. The root and the unclassified row are never
     removed: they are not taxa, and the root is the denominator.
+
+    What a list condemns is the reads assigned to a taxon, not its row. The
+    taxonomy lists (host clade, non-microbial, environmental) name every taxon
+    of a clade, so the clade goes whole. The evidence lists (minimizer, shuffle,
+    host k-mer) judge each row on its own, and a domain, family or genus can
+    fail where its species pass: a clade covers little of its own reference, so
+    it is held to the flat duplication limit. Such a row stays while anything
+    beneath it does, without the reads assigned exactly to it. Removing it
+    took the Viruses row (42.8 M reads) and Rhabdoviridae out of a table that
+    kept their species, and with them every genus the vectors_v2 gates score
+    for a species named at genus.
     """
     column = taxid_column(header)
     if column is None:
@@ -325,8 +344,22 @@ def drop_taxa(header, rows, taxids):
     if spared:
         print(f"[filter_abundance] the drop lists name {', '.join(sorted(set(spared)))}: the root and the "
               "unclassified row are not taxa and stay.", file=sys.stderr)
+    emptied = set()
     if parents is not None and removed:
-        subtract_from_ancestors(header, rows, parents, removed)
+        # Rows are parent first, so walking backwards settles every child before
+        # its parent: a listed row survives when something beneath it does.
+        survivor_below = [False] * len(rows)
+        for index in range(len(rows) - 1, -1, -1):
+            if index in removed and survivor_below[index]:
+                removed.discard(index)
+                emptied.add(index)
+            if index not in removed and parents[index] is not None:
+                survivor_below[parents[index]] = True
+        if emptied:
+            dropped = [row for index, row in enumerate(rows) if index in removed]
+            print(f"[filter_abundance] {len(emptied)} condemned clade row(s) kept without their own reads: "
+                  "taxa beneath them survive.", file=sys.stderr)
+        subtract_from_ancestors(header, rows, parents, removed, emptied)
     kept = [row for index, row in enumerate(rows) if index not in removed]
     return kept, dropped
 
