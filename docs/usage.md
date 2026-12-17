@@ -2989,7 +2989,9 @@ CPU and memory ceilings are detected from the machine, and Nextflow then schedul
 
 Every task gets the same time limit, `--resource_limit_time` (default 240 h), in place of the per-step limits used under SLURM. Nothing queues behind a local task, and with Nextflow before 26.10.0 a task the local executor kills at its limit aborts the whole run instead of failing on its own ([nextflow-io/nextflow#7569](https://github.com/nextflow-io/nextflow/issues/7569)); `-resume` picks the run up again, but every task that was in flight starts over. If you lower the ceiling, HISAT2 on a large library can take 15–30 h at 12 threads with the default `--hisat2_args`.
 
-Steps that pipe tools together use a few more cores than they request: a HISAT2 task's `samtools view | samtools fastq` adds two to its 12, and a PRISM task's four BLAST slices run beside its R process. On a node you share, set `--resource_limit_cpus` about 10% under your share (58 for 64 cores) so the sum stays within it.
+The steps that speed up with threads get more of the machine than their resource label gives them. SortMeRNA (rRNA annotation and removal) and HISAT2 take an equal share of the CPU ceiling, as many side by side as fit at about 16 cores each (16 under 64 cores, 14 under 56, 12 under 24), and fastp takes 16. On whole libraries, fastp at 16 threads trimmed 2.6 times as fast as at the 6 it had before and was slower again at 24; SortMeRNA and HISAT2 at 48 threads ran 3.4 and 3.6 times as fast as at 12. Every thread count gave the same output. Wider is still not better: cores are fixed when a task starts, and in a replay of 84 recorded runs, 32 or 48 cores per task cost more while several libraries were in flight than they saved on the last one, so 16 gave the shortest total. MetaPhlAn keeps 12 because it is no faster beyond 24. To give a step more for a single large library, override it with `-c` as under [Resource tuning](#resource-tuning).
+
+Steps that pipe tools together use a few more cores than they request: a HISAT2 task's `samtools view | samtools fastq` adds two to its own, and a PRISM task's four BLAST slices run beside its R process. On a node you share, set `--resource_limit_cpus` about 10% under your share (58 for 64 cores) so the sum stays within it.
 
 ### SLURM execution
 
@@ -3011,7 +3013,7 @@ Submissions are rate-limited to 20 jobs per minute and failed jobs are retried u
 
 ### Resource tuning
 
-Defaults live in [`conf/base.config`](../conf/base.config), with per-process overrides for the steps whose needs are unusual: downloads (network-bound, 2 CPUs, capped concurrency, retried), `hisat2-build` (memory scales with whether a GTF was given), `HISAT2_ALIGN` and `KRAKEN2_KRAKEN2`.
+Defaults live in [`conf/base.config`](../conf/base.config), with per-process overrides for the steps whose needs are unusual: downloads (network-bound: 2 CPUs from ENA, 8 when SRA converts the reads; capped concurrency, retried), `hisat2-build` (memory scales with whether a GTF was given), `HISAT2_ALIGN` and `KRAKEN2_KRAKEN2`.
 
 To change anything else, write a config and pass it with `-c`:
 
@@ -3023,6 +3025,8 @@ process {
     }
 }
 ```
+
+A `-c` config takes precedence over the profiles, so it also replaces the local profile's choices above. Changing a step's `cpus` keeps `-resume` working: Nextflow's task hash covers the script, not the cores it ran with, so finished tasks stay cached.
 
 `-c` never overrides parameters — use `--param` or `-params-file` for those.
 
