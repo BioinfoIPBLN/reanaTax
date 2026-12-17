@@ -1499,7 +1499,7 @@
                     "type": "boolean",
                     "default": true,
                     "description": "Require a taxon's total and distinct k-mers to rise together across cells.",
-                    "help_text": "SAHMI's barcode-level denoising, and the same question --minimizer_correlation asks across samples, at a much finer grain: a library has thousands of barcodes but a study has few samples, so this has real power where the sample-level test needs at least five libraries. A barcode carrying more of a real organism carries proportionally more DISTINCT k-mers too; ambient contamination smeared over every droplet, or reads piling on one conserved locus, saturates. The distinct k-mers are recovered from the reads themselves - Kraken2's per-read output run-length encodes which taxon each consecutive k-mer matched, so the k-mers assigned to a taxon can be pulled out of the sequence. A taxon whose distinct count never moves while its read count does fails outright, since Spearman is undefined there but the meaning is not.",
+                    "help_text": "SAHMI's barcode-level denoising, and the same question --minimizer_correlation asks across samples, at a much finer grain: a library has thousands of barcodes but a study has few samples, so this has real power where the sample-level test needs at least five libraries. A barcode carrying more of a real organism carries proportionally more DISTINCT k-mers too; ambient contamination smeared over every droplet, or reads piling on one conserved locus, saturates. The distinct k-mers are recovered from the reads themselves - Kraken2's per-read output run-length encodes which taxon each consecutive k-mer matched, so the k-mers assigned to a taxon can be pulled out of the sequence. A taxon whose distinct count never moves while its read count does fails outright, since Spearman is undefined there but the meaning is not. A taxon that fails on so few barcodes that a perfect correlation would not have passed the adjustment either (p = 2/n!, times up to the number of taxa tested) is not judged: its verdict is too_few_barcodes and it is kept, like the taxa on three or fewer barcodes.",
                     "fa_icon": "fas fa-chart-line"
                 },
                 "sc_kmer_len": {
@@ -1686,8 +1686,8 @@
                 },
                 "sc_ambient_drop": {
                     "type": "boolean",
-                    "description": "Also write a drop list of the ambient and cell-depleted taxa",
-                    "help_text": "Off by default and only correct when the question is about INTRACELLULAR microbes. An extracellular organism genuinely present in the tissue is ambient by construction and would be on that list.",
+                    "description": "Also write a list of the ambient and cell-depleted taxa, for inspection",
+                    "help_text": "The list (<sample>.sc_ambient_drop.txt) is published for inspection: no step of the pipeline applies it, so the cell-by-taxon matrix and the enrichment test are unchanged. Off by default, and removing those taxa is only correct when the question is about INTRACELLULAR microbes. An extracellular organism genuinely present in the tissue is ambient by construction and would be on that list.",
                     "fa_icon": "fas fa-exclamation-triangle"
                 },
                 "negative_controls": {

@@ -29,6 +29,12 @@ type in a sample is (cells of that type / cells in sample) x infected cells in
 sample. Across the cohort the observed counts are summed AND the expected counts
 are summed, and the ratio taken only at the end - never an average of ratios,
 which would weight a two-cell sample like a two-thousand-cell one.
+
+The cells of a sample are the rows of --cells for that sample, all of them: the
+counts tables list only the barcodes that carry a taxon, so which cells were
+sequenced and processed is not known here. A row for a cell that never was
+counts as an uninfected cell of its type and dilutes the test, so --cells must
+list the processed cells only.
 """
 import argparse
 import csv
@@ -80,7 +86,8 @@ def main():
 
     # ---- host cells -------------------------------------------------------
     #
-    # The aliases must stay in step with sc_plate_matrix.py: the same
+    # The aliases must stay in step with sc_plate_matrix.py, and with the lists
+    # at the top of sc_host_de.py, which reads the same file per library: the same
     # --sc_cell_metadata file feeds both, and a name accepted by one and not the
     # other produced a file that was valid for the plate matrix and invisible
     # here. The columns are also resolved BEFORE the rows are walked, so a

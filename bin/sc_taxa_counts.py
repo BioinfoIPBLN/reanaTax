@@ -39,6 +39,16 @@ Where this departs from SAHMI:
 
 Lineage comes from the Kraken2 report, whose leading indentation encodes the
 tree: two spaces per level. No taxonomy dump is needed.
+
+The table is per BARCODE, not per called cell. Every corrected barcode with a
+counted read gets its rows, whether or not STARsolo's cell filter called it a
+cell: the cell calls are not an input here, and the table has no column for
+them. A barcode that is not in Solo.out's filtered/barcodes.tsv is an empty
+droplet or a cell that failed the filter, so the number of barcodes carrying a
+taxon is not the number of cells carrying it (`barcodes_with_taxa` in the
+summary and `cells` in the sweep count barcodes too). Join on the filtered
+barcodes before counting cells; bin/sc_host_de.py does, by reading the filtered
+matrix, and bin/sc_enrichment.py keeps the barcodes --sc_cell_metadata names.
 """
 import argparse
 import csv

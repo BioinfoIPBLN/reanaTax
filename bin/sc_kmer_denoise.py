@@ -25,6 +25,23 @@ taxon be seen on at least four barcodes carrying more than one k-mer. Treat this
 as a prevalence filter with a significance test attached, not as an independent
 statistical test, and do not read a high pass rate as validation.
 
+A taxon is not dropped by a test it could not have passed. A perfect correlation
+over n barcodes is scored at its exact floor, p = 2/n! (bin/sahmi_stats.py), and
+the adjustment multiplies that by up to the number of taxa tested: with a
+thousand taxa under Holm nothing on fewer than eight barcodes can reach 0.05,
+whatever its evidence. So every taxon that fails is asked a second question:
+would a perfect correlation over its own number of barcodes have passed the same
+adjustment? Where it would not, the verdict is `too_few_barcodes`, and the taxon
+is kept and left off the drop list, like the taxa on three or fewer barcodes
+that are never tested.
+
+One (barcode, UMI, taxon) triple contributes the k-mers of one read, the first
+seen, as it contributes one count to the matrix (bin/sc_taxa_counts.py). Counted
+per read, one molecule with several PCR copies in a cell raises the total while
+the distinct count cannot move, and amplification alone then produces the
+saturation signature of contamination. --no-umi-dedup counts every read, which
+is what SAHMI's sckmer.r does.
+
 Distinct k-mers cannot be read out of the Kraken2 report here - that is a
 per-sample number, and the question is per barcode. They are recovered from the
 reads themselves, which is what SAHMI's sckmer.r does:
@@ -48,7 +65,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from sahmi_stats import benjamini_hochberg, holm, spearman
+from sahmi_stats import benjamini_hochberg, holm, spearman, spearman_floor
 
 BARCODE_IN_NAME = re.compile(r"\|CB:(?P<cb>[^|]*)\|UB:(?P<ub>[^|]*)$")
 NAMED_TAXID = re.compile(r"\(taxid\s+(?P<taxid>\d+)\)\s*$")
@@ -177,6 +194,9 @@ def main():
     parser.add_argument("--adjust", choices=["holm", "bh"], default="holm",
                         help="multiple-testing correction; SAHMI uses holm (FWER)")
     parser.add_argument("--host-taxid", default="", help="comma-separated taxids to treat as host")
+    parser.add_argument("--no-umi-dedup", action="store_true",
+                        help="take the k-mers of every read rather than of one read per "
+                             "(barcode, UMI, taxon) (SAHMI's behaviour)")
     args = parser.parse_args()
 
     host_taxids = {int(part) for part in args.host_taxid.split(",") if part.strip()}
@@ -190,10 +210,11 @@ def main():
     host_needles = tuple(f" {taxid}:" for taxid in sorted(host_taxids))
     sequences = SequenceReader(args.fastq)
 
-    # (taxid, barcode) -> [total k-mers, {distinct encoded k-mers}]
+    # (taxid, barcode) -> [total k-mers, {distinct encoded k-mers}, {UMIs seen}]
     per_barcode = {}
     held_barcodes = {}
     dropped_host = 0
+    duplicate_reads = 0
     kmer_mask = (1 << (2 * args.kmer_len)) - 1
 
     with open_maybe_gzip(args.reads) as handle:
@@ -208,7 +229,7 @@ def main():
             match = BARCODE_IN_NAME.search(read_id)
             if not match or match.group("cb") == "NA":
                 continue
-            barcode = match.group("cb")
+            barcode, umi = match.group("cb"), match.group("ub")
 
             kmers = fields[4]
             if host_taxids and (kmers.startswith(host_prefixes)
@@ -229,6 +250,9 @@ def main():
 
             # Walk the runs in read order; run i starts at k-mer index `offset`.
             offset = 0
+            # Set once this read's UMI is recorded, so that its later runs are
+            # not taken for copies of its first.
+            umi_recorded = False
             for run_taxid, count in runs:
                 if run_taxid == taxid:
                     key = (taxid, barcode)
@@ -245,7 +269,19 @@ def main():
                             offset += count
                             continue
                         held_barcodes[taxid] = held_barcodes.get(taxid, 0) + 1
-                        entry = per_barcode[key] = [0, set()]
+                        entry = per_barcode[key] = [0, set(), set()]
+                    if not args.no_umi_dedup and not umi_recorded:
+                        # A UMI already seen for this taxon in this barcode is
+                        # a copy of a molecule that has been counted. Its
+                        # k-mers would raise the total and, being that
+                        # molecule's again, not the distinct count: the
+                        # saturation signature, produced by amplification
+                        # rather than by the taxon.
+                        if umi in entry[2]:
+                            duplicate_reads += 1
+                            break
+                        entry[2].add(umi)
+                        umi_recorded = True
                     entry[0] += count
                     if packed is None:
                         packed, prev_bad = pack_read(sequence)
@@ -260,7 +296,7 @@ def main():
 
     # Regroup by taxon, then correlate total against distinct over barcodes.
     by_taxon = {}
-    for (taxid, barcode), (total, distinct) in per_barcode.items():
+    for (taxid, barcode), (total, distinct, _umis) in per_barcode.items():
         if total <= args.min_kmers or len(distinct) <= 1:
             continue
         by_taxon.setdefault(taxid, []).append((total, len(distinct)))
@@ -288,22 +324,40 @@ def main():
         tested.append((taxid, len(observations), rho))
         raw.append(pvalue)
 
-    adjusted = holm(raw) if args.adjust == 'holm' else benjamini_hochberg(raw)
-    dropped = []
+    adjust = holm if args.adjust == "holm" else benjamini_hochberg
+    adjusted = adjust(raw)
+    dropped, too_few = [], []
     with open(args.evidence, "w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
         writer.writerow(["sample", "taxid", "barcodes", "rho_kmers_distinct", "p_adj", "verdict"])
         for taxid, barcodes in saturated:
             dropped.append(taxid)
             writer.writerow([args.sample, taxid, barcodes, "NA", "NA", "saturated_distinct"])
-        for (taxid, barcodes, rho), qvalue in zip(tested, adjusted):
+        for position, ((taxid, barcodes, rho), qvalue) in enumerate(zip(tested, adjusted)):
             passed = rho > 0 and qvalue is not None and qvalue <= args.correlation_p
+            verdict = "kept" if passed else "no_barcode_correlation"
             if not passed:
+                # A failure only counts where a pass was possible. The same
+                # family of p-values is adjusted again with this taxon's
+                # replaced by the smallest one its number of barcodes can give,
+                # that of a perfect correlation. If that fails too, the test
+                # had no verdict to give at this n: the taxon is kept, as those
+                # on three or fewer barcodes are. Past twelve barcodes the
+                # floor is scored as 0 and passes any adjustment.
+                floor = spearman_floor(barcodes)
+                if floor > 0:
+                    best = list(raw)
+                    best[position] = min(raw[position], floor)
+                    if adjust(best)[position] > args.correlation_p:
+                        verdict = "too_few_barcodes"
+            if verdict == "too_few_barcodes":
+                too_few.append(taxid)
+            elif not passed:
                 dropped.append(taxid)
             writer.writerow([
                 args.sample, taxid, barcodes, f"{rho:.4f}",
                 "NA" if qvalue is None else f"{qvalue:.6g}",
-                "kept" if passed else "no_barcode_correlation",
+                verdict,
             ])
 
     with open(args.drop_list, "w", encoding="utf-8") as handle:
@@ -320,7 +374,9 @@ def main():
                 "#     carrying more of a real organism carries proportionally more distinct k-mers too,\n"
                 "#     while ambient contamination smeared over every droplet, or reads piling on one\n"
                 f"#     conserved locus, saturates. Spearman over barcodes, {correction}-adjusted. Taxa on three or\n"
-                "#     fewer barcodes are not tested.'\n"
+                "#     fewer barcodes are not tested, and a taxon on too few barcodes for even a perfect\n"
+                "#     correlation to pass the adjustment is kept, not dropped (too_few_barcodes in the\n"
+                "#     evidence table).'\n"
                 "# plot_type: 'bargraph'\n"
                 "# pconfig:\n"
                 "#     id: 'reanatax_sc_kmer_plot'\n"
@@ -343,7 +399,10 @@ def main():
         f"[sc_kmer_denoise] {args.sample}: {len(by_taxon)} taxa over "
         f"{len({barcode for _taxid, barcode in per_barcode})} barcode(s); "
         f"{len(tested) + len(saturated)} testable (>{args.min_barcodes - 1} barcodes), "
-        f"{len(tested) + len(saturated) - len(dropped)} passed, {len(dropped)} listed for removal"
+        f"{len(tested) + len(saturated) - len(dropped) - len(too_few)} passed, "
+        f"{len(too_few)} on too few barcodes for a perfect correlation to pass the "
+        f"{args.adjust} adjustment (kept, not judged), {len(dropped)} listed for removal"
+        + ("" if args.no_umi_dedup else f"; {duplicate_reads} read(s) skipped as copies of a counted UMI")
         + (f"; {dropped_host} read(s) dropped for host k-mers." if host_taxids else "."),
         file=sys.stderr,
     )

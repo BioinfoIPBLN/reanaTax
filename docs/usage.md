@@ -709,7 +709,7 @@ Qualimap is the slowest part of the BAM QC, so `--skip_qualimap` turns it off fo
 
 ## Host gene counts
 
-`--quantify_host` (with `--gtf`) runs featureCounts on the host BAM and writes a per-sample count matrix to `host_counts/`.
+`--quantify_host` (with `--gtf`) runs featureCounts on the host BAM and writes a per-sample count matrix to `host_counts/`. It needs that BAM, so it is refused at startup with `--save_host_bam false`, which writes none.
 
 The point is not the counts on their own — it is that they come from the _same library_ as the microbial profile. Host expression and microbiome composition measured from one set of molecules share their technical batch effects, so correlating them is defensible in a way that correlating a separate RNA-seq run against a separate 16S run is not. That is the core methodological argument of Monteleone et al. (_Microbiome_ 2026), and `--quantify_host` is what puts both halves in your `--outdir`.
 
@@ -1453,8 +1453,11 @@ Two of these are deliberate departures from SAHMI, and both are corrections:
   counts. What it does not do is carry that through to `sckmer.r`, whose k-mer
   statistics — and therefore the barcode-level denoising built on them — are
   computed over **undeduplicated reads**. So SAHMI's matrix and its own denoising
-  disagree about what a count is. Here the deduplication applies to both. Set
-  `--sc_umi_dedup false` to count reads instead.
+  disagree about what a count is. Here the deduplication applies to both: the
+  matrix counts distinct UMIs, and the denoising takes the k-mers of one read
+  per (barcode, UMI, taxon), so PCR copies of one molecule do not raise a
+  barcode's total k-mers against its distinct ones. `--sc_umi_dedup false` makes
+  both count reads instead.
 
 `--sc_max_homopolymer` is the one filter that has to read the FASTQ — the
 sequences are not in Kraken2's output — so it is skipped entirely when set to 0.
@@ -1473,7 +1476,9 @@ A barcode carrying more reads of a real organism carries proportionally more
 **distinct** k-mers too, because those reads sample more of its genome. Ambient
 contamination smeared over every droplet, or reads piling on one conserved
 locus, saturates: the total climbs and the distinct count does not. Spearman
-over barcodes, BH-adjusted, on taxa seen on more than three barcodes.
+over barcodes, on taxa seen on more than three barcodes, adjusted across the
+taxa tested with Holm (family-wise error rate), which is what SAHMI gets from
+R's `p.adjust` default; `--sc_adjust bh` uses Benjamini-Hochberg instead.
 
 The distinct k-mers cannot be read out of the Kraken2 report — that is a
 per-sample number and the question is per barcode — so they are recovered from
@@ -1487,11 +1492,22 @@ variance), but the meaning is not — that is the contamination signature in its
 purest form, and it is failed outright as `saturated_distinct` rather than left
 untested.
 
+**A taxon is not dropped by a test it could not have passed.** A perfect
+correlation over _n_ barcodes has p = 2/_n_!, and the adjustment multiplies it
+by up to the number of taxa tested: with a thousand taxa under Holm, nothing on
+fewer than eight barcodes can reach 0.05, whatever its evidence. A taxon that
+fails where a perfect correlation over its own number of barcodes would have
+failed too gets the verdict `too_few_barcodes`: it is kept and left off the drop
+list, like the taxa on three or fewer barcodes, which are not tested at all.
+`no_barcode_correlation` is therefore always a failure of a test the taxon could
+have passed.
+
 | Parameter                     | Default | Meaning                                      |
 | ----------------------------- | ------- | -------------------------------------------- |
 | `--sc_kmer_len`               | 35      | Kraken2's k; 35 for the standard databases   |
 | `--sc_min_barcodes`           | 4       | SAHMI tests taxa on more than three barcodes |
-| `--sc_correlation_p`          | 0.05    | BH-adjusted                                  |
+| `--sc_correlation_p`          | 0.05    | on the adjusted p                            |
+| `--sc_adjust`                 | `holm`  | `holm` (SAHMI's, FWER) or `bh` (FDR)         |
 | `--sc_max_barcodes_per_taxon` | 1000    | SAHMI's `nsample`; bounds memory             |
 
 > **The verdicts are per sample and are NOT fed into the cohort abundance
@@ -1538,6 +1554,12 @@ Effect size is `log2(observed / expected)` where expected = (cells of that type
 ÷ cells in sample) × infected cells in sample. Across the cohort **observed and
 expected are each summed and the ratio taken last** — never an average of
 ratios, which would weight a two-cell sample like a two-thousand-cell one.
+
+The cells of a sample are the rows of `--sc_cell_metadata` for that sample, all
+of them: the test does not know which cells were sequenced and processed. A row
+for a cell that was not — a well left out of the samplesheet, a barcode STARsolo
+did not call — counts as an uninfected cell of its type and dilutes the test, so
+list the processed cells only.
 
 Cell types are the one input the pipeline cannot produce — STARsolo gives a
 count matrix, not clusters — so bring them from Seurat or scanpy. Without
@@ -1596,7 +1618,16 @@ there. `rate_ratio` is the taxon's UMIs per host UMI in cells over the same in
 empty droplets — sensitive to abundance, and the one that moves when a taxon is
 everywhere but concentrated in cells. Significance is Fisher's exact on the 2×2
 presence table, one-sided in whichever direction the ratio points, BH-adjusted
-across taxa.
+across taxa. `cell_associated` and `cell_depleted` both need it: a taxon found
+in no empty droplet at all has an infinite ratio and is still `ambient_undecided`
+unless the test is significant.
+
+One limitation leans the result towards `cell_associated`. The droplets counted
+are those the cell-by-taxon matrix holds, that is with at least `--sc_min_umis`
+UMIs of the taxon (2 by default). Ambient signal reaches an empty droplet mostly
+as single UMIs, so those droplets are not seen and the taxon's prevalence in the
+empty pool is understated. Read a `cell_associated` verdict beside
+`<sample>.cell_taxa_sweep.tsv`, which shows how much the threshold removes.
 
 | Parameter                     | Default | Meaning                                      |
 | ----------------------------- | ------- | -------------------------------------------- |
@@ -1605,7 +1636,7 @@ across taxa.
 | `--sc_ambient_min_droplets`   | 5       | droplets a taxon must appear in to be tested |
 | `--sc_ambient_enriched_ratio` | 2.0     | ratio for `cell_associated`                  |
 | `--sc_ambient_depleted_ratio` | 0.5     | ratio for `cell_depleted`                    |
-| `--sc_ambient_drop`           | false   | write a drop list of ambient + depleted taxa |
+| `--sc_ambient_drop`           | false   | list ambient + depleted taxa (not applied)   |
 
 `--sc_ambient_min_empty_umis` matters more than it looks: a raw 10x matrix has
 hundreds of thousands of barcodes with zero or one UMI, and counting those as
@@ -1613,10 +1644,12 @@ empty droplets inflates the denominator until every taxon looks cell-associated.
 The upper bound is there for the opposite problem — barcodes just below the knee
 carry enough real content to behave like cells.
 
-**`--sc_ambient_drop` is off by default and should usually stay off.** It is
-only the right call when the question is specifically about _intracellular_
-microbes. If the study is about the community in the tissue, the ambient taxa
-are part of the answer, not noise to be removed.
+**`--sc_ambient_drop` is off by default and should usually stay off.** It
+writes `<sample>.sc_ambient_drop.txt` for inspection and nothing more: no step
+applies the list, so the cell-by-taxon matrix and the enrichment test do not
+change. Removing those taxa is only the right call when the question is
+specifically about _intracellular_ microbes. If the study is about the community
+in the tissue, the ambient taxa are part of the answer, not noise to be removed.
 
 Needs both halves of STARsolo's `Solo.out` tree — `filtered/` to name the cells,
 `raw/` to name the empty droplets — so it is refused with `--sc_cell_filter
@@ -1647,6 +1680,14 @@ types that happen to be infected and reports it as a response _to_ infection.
 Nothing in the output would distinguish the two. `--sc_cell_metadata` is
 therefore required; `--sc_host_de_force_pooled` accepts a pooled comparison and
 stamps every row `ALL_POOLED` so it cannot be read as a within-type result.
+
+Cell types are taken from the rows of the library being processed, because 10x
+barcodes repeat across libraries. The library column is read under the names
+the enrichment test accepts (`sample`, `sample_id`, `patient`, `donor`,
+`plate`) and must hold the samplesheet's sample id. The step stops if a barcode
+has two cell types within one library, or appears more than once in a file with
+no library column. A library with no row in the file, or with no cell carrying a
+taxon, is not tested: its tables hold their header only and the run goes on.
 
 A bystander is a cell of the same type carrying **none of that taxon** — not a
 cell carrying no microbe at all. A cell positive for a different taxon is a

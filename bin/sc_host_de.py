@@ -63,6 +63,16 @@ from sahmi_stats import benjamini_hochberg, ranksums
 
 SCALE_FACTOR = 10000.0
 
+# The column names bin/sc_enrichment.py accepts, in its order of preference. The
+# same --sc_cell_metadata file feeds both scripts, so the lists must stay in
+# step: a library column named `sample_id` or `donor` was read there and ignored
+# here, every library's rows were then taken for this one, and since 10x
+# barcodes repeat across libraries a cell got the type of whichever library was
+# listed last.
+BARCODE_COLUMNS = ("barcode", "cb", "cell", "cell_barcode", "cell_id")
+LIBRARY_COLUMNS = ("sample", "sample_id", "sampleid", "patient", "donor", "plate")
+CELL_TYPE_COLUMNS = ("cell_type", "celltype", "cluster", "annotation")
+
 
 def open_maybe_gzip(path):
     return gzip.open(path, "rt", errors="replace") if str(path).endswith(".gz") else open(
@@ -202,21 +212,68 @@ def read_cell_taxa(paths, sample, min_umis):
 
 
 def read_cell_types(path, sample):
-    """{barcode: cell_type} for one sample."""
-    types = {}
+    """({barcode: cell_type} for one sample, annotated rows in the whole file).
+
+    The second value tells a file that does not cover this library, which is
+    one library with nothing to test, from a file that annotates nothing at
+    all, which is bad input.
+    """
     with open_maybe_gzip(path) as handle:
-        for row in csv.DictReader(handle, delimiter="\t"):
-            keys = {key.strip().lower(): key for key in row}
-            barcode = row.get(keys.get("barcode", ""), "").strip()
-            if not barcode:
-                continue
-            if sample and "sample" in keys:
-                if row[keys["sample"]].strip() != sample:
-                    continue
-            cell_type = row.get(keys.get("cell_type", keys.get("celltype", "")), "").strip()
-            if cell_type:
-                types[barcode] = cell_type
-    return types
+        reader = csv.DictReader(handle, delimiter="\t")
+        present = [name.strip() for name in reader.fieldnames or []]
+        lookup = {name.strip().lower(): name for name in reader.fieldnames or []}
+        rows = list(reader)
+
+    def resolve(names):
+        return next((lookup[name] for name in names if name in lookup), None)
+
+    barcode_key = resolve(BARCODE_COLUMNS)
+    library_key = resolve(LIBRARY_COLUMNS)
+    type_key = resolve(CELL_TYPE_COLUMNS)
+    for key, names, what in ((barcode_key, BARCODE_COLUMNS, "cell-id"), (type_key, CELL_TYPE_COLUMNS, "cell-type")):
+        if not key:
+            sys.exit(f"[sc_host_de] '{path}' has no {what} column ({'/'.join(names)}). "
+                     f"Columns present: {', '.join(present)}")
+
+    # The rows are only tied to this library when the file names the library
+    # and the script was told which one it is working on.
+    scoped = bool(sample and library_key)
+    seen = {}
+    annotated = 0
+    for row in rows:
+        barcode = (row.get(barcode_key) or "").strip()
+        cell_type = (row.get(type_key) or "").strip()
+        if not barcode or not cell_type:
+            continue
+        annotated += 1
+        if scoped and (row.get(library_key) or "").strip() != sample:
+            continue
+        seen.setdefault(barcode, []).append(cell_type)
+
+    # One cell, one type. Taking the last row would hand a cell a type that
+    # belongs to another cell, and every comparison here is made within a type.
+    if scoped:
+        conflicting = sorted(barcode for barcode, types in seen.items() if len(set(types)) > 1)
+        if conflicting:
+            sys.exit(
+                f"[sc_host_de] REFUSING: '{path}' gives {len(conflicting)} barcode(s) of "
+                f"{library_key} '{sample}' more than one cell type (e.g. {conflicting[0]}: "
+                f"{', '.join(sorted(set(seen[conflicting[0]])))}). A cell has one type; "
+                "correct the file."
+            )
+    else:
+        repeated = sorted(barcode for barcode, types in seen.items() if len(types) > 1)
+        if repeated:
+            sys.exit(
+                f"[sc_host_de] REFUSING: {len(repeated)} barcode(s) appear more than once in "
+                f"'{path}' (e.g. {repeated[0]}) and "
+                + (f"it has no library column ({'/'.join(LIBRARY_COLUMNS)})" if not library_key
+                   else "no --sample was given")
+                + " to say which row belongs to this library. Barcodes repeat across libraries, "
+                "so the rows of several libraries cannot be told apart"
+                + (f". Columns present: {', '.join(present)}" if not library_key else ".")
+            )
+    return {barcode: types[0] for barcode, types in seen.items()}, annotated
 
 
 def normalised(gene, offsets, cells, values, factors, position, size):
@@ -242,7 +299,9 @@ def main():
     parser.add_argument("--filtering", default="filtered", choices=("filtered", "raw"))
     parser.add_argument("--cell-taxa", nargs="+", required=True, help="cell_taxa.tsv from SCTAXA_COUNTS")
     parser.add_argument("--sample", default=None, help="restrict every input to this sample id")
-    parser.add_argument("--cells", default=None, help="TSV with barcode, cell_type[, sample]")
+    parser.add_argument("--cells", default=None,
+                        help="TSV with barcode, cell_type and, to tell libraries apart, sample "
+                             "(or sample_id/patient/donor/plate, as bin/sc_enrichment.py reads it)")
     parser.add_argument("--force-pooled", action="store_true",
                         help="run without --cells, pooling every cell type (see the module docstring)")
     parser.add_argument("--min-umis", type=float, default=2, help="UMIs of a taxon before a cell counts as infected")
@@ -277,17 +336,27 @@ def main():
     column_of = {barcode: index for index, barcode in enumerate(barcodes)}
 
     positive, names, ranks = read_cell_taxa(args.cell_taxa, args.sample, args.min_umis)
-    if not positive:
-        sys.exit(
-            f"[sc_host_de] no cell carries any taxon at >= {args.min_umis:g} UMI(s)"
-            + (f" in sample '{args.sample}'" if args.sample else "")
-            + ". Nothing to compare."
-        )
+    cell_types, annotated = read_cell_types(args.cells, args.sample) if args.cells else ({}, 0)
+    if args.cells and not annotated:
+        sys.exit(f"[sc_host_de] '{args.cells}' has no row with both a barcode and a cell type.")
 
-    cell_types = read_cell_types(args.cells, args.sample) if args.cells else {}
-    if args.cells and not cell_types:
-        sys.exit(f"[sc_host_de] '{args.cells}' names no cell of "
-                 f"{'sample ' + args.sample if args.sample else 'this run'}.")
+    # A library with nothing to compare is a result, not a failure: no cell
+    # carrying a taxon, or a library the annotations do not cover (a negative
+    # control has no cell types). The tables are written with their header only
+    # and the task ends normally, as bin/differential_abundance.R's notTested()
+    # does, so that one such library does not stop a cohort run. Bad input
+    # still stops above.
+    not_tested = None
+    if not positive:
+        not_tested = (f"no cell carries any taxon at >= {args.min_umis:g} UMI(s)"
+                      + (f" in sample '{args.sample}'" if args.sample else ""))
+    elif args.cells and not cell_types:
+        not_tested = (f"'{args.cells}' names no cell of "
+                      f"{'sample ' + args.sample if args.sample else 'this run'}")
+    if not_tested:
+        print(f"[sc_host_de] not tested: {not_tested}. Nothing to compare; the tables hold "
+              "their header only.", file=sys.stderr)
+        positive = {}
 
     # Only barcodes present in BOTH the matrix and the annotation are usable.
     # The filtered matrix has already had empty droplets removed, so a barcode

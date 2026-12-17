@@ -43,10 +43,25 @@ The enrichment test is Fisher's exact on the 2x2 presence table, one-sided in
 whichever direction the ratio points, adjusted across taxa with Benjamini-
 Hochberg. Fisher rather than chi-square for the reason CSI-Microbes gives: the
 expected counts are small, and the chi-square approximation needs them above 5.
+`cell_associated` and `cell_depleted` both need that test to be significant, a
+taxon found in no empty droplet at all (ratio `inf`) included: five positive
+cells against a handful of empty droplets is an infinite ratio and no evidence.
 
-`--drop-ambient` writes a drop list. It is off by default and it is only
-correct when the question is about INTRACELLULAR microbes. If the study is
-about the community in the tissue, ambient taxa are part of the answer.
+A LIMITATION, and it leans towards `cell_associated`. The table read here is the
+cell-by-taxon matrix as bin/sc_taxa_counts.py publishes it, after its presence
+rule (--sc_min_umis, 2 by default): a droplet carrying a single UMI of a taxon
+is not in it, and --min-umis here can raise that threshold but not lower it.
+Ambient signal reaches an empty droplet mostly as single UMIs, so those droplets
+are invisible and the taxon's prevalence in the empty pool is understated. The
+counts below the threshold are not an input of this script;
+`<sample>.cell_taxa_sweep.tsv` shows how much of the matrix the threshold
+removes.
+
+`--drop-ambient` writes a list of the ambient and cell-depleted taxa. Nothing in
+the pipeline reads it: it is published for inspection and for applying by hand.
+It is off by default and removing those taxa is only correct when the question
+is about INTRACELLULAR microbes. If the study is about the community in the
+tissue, ambient taxa are part of the answer.
 """
 import argparse
 import csv
@@ -172,7 +187,8 @@ def main():
                         help="...and at or below which it is called cell-depleted")
     parser.add_argument("--p-threshold", type=float, default=0.05, help="on the adjusted p")
     parser.add_argument("--drop-ambient", action="store_true",
-                        help="write a drop list of the ambient and cell-depleted taxa. ONLY correct "
+                        help="write a list of the ambient and cell-depleted taxa, for inspection: "
+                             "nothing in the pipeline applies it. Removing them is ONLY correct "
                              "when the question is about intracellular microbes")
     parser.add_argument("--prefix", default="sc_ambient")
     args = parser.parse_args()
@@ -262,18 +278,25 @@ def main():
         })
 
     if not rows:
-        sys.exit(
+        # A library with no taxon to annotate is a result, not a failure: the
+        # tables below are written with their header only and the task ends
+        # normally, so one such library does not stop a cohort run.
+        print(
             f"[sc_ambient] no taxon appears in at least {args.min_droplets} droplets at "
-            f">= {args.min_umis:g} UMI(s). Nothing to annotate."
+            f">= {args.min_umis:g} UMI(s). Nothing to annotate; the tables hold their header only.",
+            file=sys.stderr,
         )
 
     for row, q in zip(rows, benjamini_hochberg([row["p"] for row in rows])):
         row["q"] = q
         ratio = row["prevalence_ratio"]
         significant = q is not None and q < args.p_threshold
-        if ratio == "inf" or (ratio >= args.enriched_ratio and significant):
+        # An infinite ratio is a taxon seen in no empty droplet. It still has
+        # to pass the test: with few empty droplets, or few positive cells,
+        # none of them being empty is what chance gives.
+        if (ratio == "inf" or ratio >= args.enriched_ratio) and significant:
             row["verdict"] = "cell_associated"
-        elif ratio <= args.depleted_ratio and significant:
+        elif ratio != "inf" and ratio <= args.depleted_ratio and significant:
             row["verdict"] = "cell_depleted"
         else:
             # Deliberately not "contaminant". See the module docstring: a taxon
@@ -305,7 +328,8 @@ def main():
                 if row["verdict"] in ("ambient_undecided", "cell_depleted"):
                     handle.write(f"{row['taxid']}\n")
         print(
-            f"[sc_ambient] --drop-ambient: {ambient + depleted} taxa listed for removal. This is "
+            f"[sc_ambient] --drop-ambient: {ambient + depleted} taxa listed. The list is published "
+            "for inspection and no step applies it. Removing these taxa is "
             "only the right call if the question is about INTRACELLULAR microbes - an "
             "extracellular organism genuinely present in the tissue is ambient by construction "
             "and is on that list.",

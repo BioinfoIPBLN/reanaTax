@@ -120,7 +120,7 @@ With `--long_reads`, [fastplong](https://github.com/OpenGene/fastplong) trims in
 - `hisat2/log/`
   - `<sample>.host.hisat2.summary.log` (RNA), `<sample>.host.bowtie2.summary.log` (DNA, see `--host_aligner`) or `<sample>.host.minimap2.summary.log` (`--long_reads`): alignment summary, including the overall alignment rate. All three are in the same format; for minimap2, "aligned >1 times" is a primary alignment with MAPQ 0. The directory keeps its name for all of them.
 - `hisat2/samtools_stats/`
-  - `*.stats`, `*.flagstat`, `*.idxstats`: alignment statistics.
+  - `<sample>.stats`, `<sample>.flagstat`, `<sample>.idxstats`: alignment statistics. In a multi-reference run these are the last reference's, and the earlier references' are named apart as `<sample>.host1.*`, `<sample>.host2.*` and `<sample>.host3.*`, as the alignment files are; with `--univec_save_bam` the UniVec pass writes `<sample>.univec.*`.
 - `hisat2/splicesites/` (`--hisat2_two_pass`)
   - `host.splicesites.tsv`, and `host1`, `host2`, `host3` for earlier references of a multi-reference run, as the alignment files are named: the splice sites the first pass found in all libraries, one per line as `sequence`, `left`, `right`, `strand` (0-based, the last base of the exon before the intron and the first base after it). The second pass aligned every library with this list.
 - `unaligned/`
@@ -260,9 +260,9 @@ The first four are all blind to carryover and index hopping, and measurably so: 
   - `<sample>.barcode_stats.tsv`: how many non-host reads carried a corrected barcode, and how many distinct barcodes they came from.
   - `log/<sample>.Log.final.out`: STAR's alignment summary, also in MultiQC.
 - `cell_taxa/`
-  - `<sample>.cell_taxa.tsv`: the cell-by-taxon matrix, long format — `sample, barcode, taxid, rank, name, count`.
+  - `<sample>.cell_taxa.tsv`: the cell-by-taxon matrix, long format — `sample, barcode, taxid, rank, name, count`. It is per **barcode**, not per called cell: every corrected barcode with a counted read has its rows, whether or not STARsolo called it a cell, and no column says which it is. Keep the barcodes listed in `starsolo/<sample>_Solo.out/Gene/filtered/barcodes.tsv` (`Gene` being the first of `--sc_solo_features`) before counting the cells that carry a taxon; the rest are empty droplets and cells that failed the filter. `barcodes_with_taxa` in the summary and `cells` in the sweep count barcodes as well.
   - `<sample>.cell_taxa_summary.tsv`: how many reads were counted and why each dropped read was dropped (no barcode, host k-mer, below min-frac, low complexity, wrong rank).
-  - `<sample>.sc_kmer_evidence.tsv`, `<sample>.sc_kmer_drop.txt` (with `--sc_kmer_denoise`): per taxon, the Spearman correlation between its total and distinct k-mers across barcodes, and the verdict. `saturated_distinct` means the distinct count never moved while the read count did.
+  - `<sample>.sc_kmer_evidence.tsv`, `<sample>.sc_kmer_drop.txt` (with `--sc_kmer_denoise`): per taxon, the Spearman correlation between its total and distinct k-mers across barcodes, and the verdict. `saturated_distinct` means the distinct count never moved while the read count did. `too_few_barcodes` means the taxon failed on so few barcodes that a perfect correlation would have failed the adjustment as well: it is not judged, it is kept, and it is not on the drop list.
 
 </details>
 
@@ -275,8 +275,8 @@ Join `cell_taxa.tsv` to the Solo matrix **on the barcode** — that is the whole
 The barcode-level verdicts are **per sample and are not applied** to the combined tables — barcodes only mean anything within their own library. They are published for you to apply.
 
 - `singlecell/ambient/` (with `--sc_ambient`)
-  - `<sample>.sc_ambient.tsv`: per taxon, how many cells and how many empty droplets carry it, the UMIs in each pool, the prevalence and rate ratios, and a verdict. `ambient_undecided` is **not** a contamination call — it means the taxon is as common in the medium as in the cells, which a reagent contaminant and a genuine extracellular organism both look like. Cross-reference `decontam/` to separate them.
-  - `<sample>.sc_ambient_drop.txt` (with `--sc_ambient_drop`): the ambient and cell-depleted taxa. Only meaningful if the question is about intracellular microbes.
+  - `<sample>.sc_ambient.tsv`: per taxon, how many cells and how many empty droplets carry it, the UMIs in each pool, the prevalence and rate ratios, and a verdict. `ambient_undecided` is **not** a contamination call — it means the taxon is as common in the medium as in the cells, which a reagent contaminant and a genuine extracellular organism both look like. Cross-reference `decontam/` to separate them. The droplets counted are those with at least `--sc_min_umis` UMIs of the taxon, so ambient signal present as single UMIs in empty droplets is not seen and the ratios lean towards `cell_associated`.
+  - `<sample>.sc_ambient_drop.txt` (with `--sc_ambient_drop`): the ambient and cell-depleted taxa. Written for inspection: no step of the pipeline applies it, and the cell-by-taxon matrix and the enrichment test are the same with or without it. Only meaningful if the question is about intracellular microbes.
 - `singlecell/host_de/` (with `--sc_host_de`)
   - `<sample>.sc_host_de.tsv`: per taxon, cell type and gene — detection rates and mean expression on both sides, log2 fold change, Wilcoxon p and the q adjusted within that taxon x cell type.
   - `<sample>.sc_host_de_groups.tsv`: which taxon x cell-type groups were testable at all, with the number of infected and bystander cells behind each. Read this first: a group missing from it had too few cells on one side, which is a different statement from finding nothing.
@@ -484,7 +484,7 @@ Only written with `--run_humann`. These are the files the bundled [exploreMetaTa
 
 - `metaphlan/` (with `--run_metaphlan`)
   - `<sample>_metaphlan.txt`: per-sample marker-gene profile. A library with no reads left after host removal has none, as MetaPhlAn refuses empty input: the run warns, names it, and leaves it out of `metaphlan_combined.tsv`; its log says why.
-  - `metaphlan_combined.tsv`: all samples in one table.
+  - `metaphlan_combined.tsv`: all samples in one table, one column per sample, headed by the sample id.
   - `log/<sample>.metaphlan.log`: the run log, including the marker-mapping rate.
 
 - `sylph/` (with `--run_sylph`)

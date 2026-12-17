@@ -45,6 +45,17 @@ def rank(values):
     return ranks
 
 
+def spearman_floor(n):
+    """The smallest two-sided p spearman() scores on n observations.
+
+    That of a perfect correlation: 2/n!, see the module docstring. Past twelve
+    observations it is below 1e-8 and is scored as 0. A caller that adjusts for
+    multiple testing needs it to tell a taxon that failed the test from one the
+    test could not have passed at that n whatever its evidence.
+    """
+    return 2.0 / math.factorial(n) if n <= 12 else 0.0
+
+
 def spearman(x, y):
     """(rho, two-sided p), or (None, None) where the statistic is undefined.
 
@@ -67,7 +78,7 @@ def spearman(x, y):
     rho = max(-1.0, min(1.0, sxy / math.sqrt(sxx * syy)))
     if abs(rho) >= 1.0:
         # See the module docstring: the exact floor, not the approximation's 0.
-        return rho, (2.0 / math.factorial(n) if n <= 12 else 0.0)
+        return rho, spearman_floor(n)
     df = n - 2
     t = rho * math.sqrt(df / (1.0 - rho * rho))
     return rho, betainc(df / 2.0, 0.5, df / (df + t * t))
