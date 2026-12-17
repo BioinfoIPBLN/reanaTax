@@ -78,7 +78,10 @@ benchmark cohorts that carry blanks:
     in 131 of 133 libraries of one cohort while the species beneath it kept
     their reads. A row is still judged on its clade - that is the best-powered
     measurement of it - but the verdict now falls on the reads assigned to that
-    row itself. They are taken out of the row and of every row above it, and
+    row itself. Where a row above clears the controls in that library they are
+    counted there, as reads of that clade that cannot be placed lower: a genus
+    that is twenty times the blanks stays so when none of its thirty species
+    is, one by one. Where no row above passes they leave every row above, and
     each row goes on counting what survives beneath it.
 
 --prevalence answers a different and much cruder question, for the cohorts that
@@ -326,6 +329,8 @@ def main():
     condemned, evidence, zeroed_cells, zeroed_reads, total_reads = [], [], 0, 0.0, 0.0
     zeroed_pairs = []
     failed = []      # (row index, sample) of every cell that fails; applied after the loop
+    passing = set()  # (row index, sample) of every cell that clears the controls
+    moved_reads = 0.0
     unreachable = [] # (reads, name) of taxa whose bar no count could clear in some library
     counts = {}
     if parents is not None:
@@ -386,6 +391,8 @@ def main():
                     no_way += args.ratio * level >= 1e6
                 passes = reads(row, column) >= args.min_reads and clears
                 (kept_in if passes else zeroed_in).append(name)
+                if passes:
+                    passing.add((index, name))
             for name in zeroed_in:
                 zeroed_pairs.append((taxid_of(row), name))
                 zeroed_cells += 1
@@ -433,41 +440,54 @@ def main():
                 if column < len(row):
                     row[column] = "0"
     elif failed:
-        # A failing row loses the reads assigned to it, and so does every row
-        # above. Rows are written parent first, so walking them backwards
-        # reaches every child before its parent.
+        # A failing row loses the reads assigned to it. Where a row above it
+        # clears the controls in that library, they are counted there, as reads
+        # of that clade that cannot be placed lower: the clade's own test passed
+        # on a count that included them. Where no row above passes, they leave
+        # every row above, the root included.
         tot_all, tot_lvl, perc = (header_index(header, name) for name in ("tot_all", "tot_lvl", "perc"))
-        lost = [None] * len(rows)
+        lost = [None] * len(rows)    # reads leaving a row's clade count
+        own_lost = [None] * len(rows)  # reads leaving the row itself
+        gained = [None] * len(rows)  # reads now counted as the row's own
         for index, name in failed:
             own = own_column.get(name)
             taken = reads(rows[index], own) if own is not None else 0.0
-            if taken:
-                lost[index] = lost[index] or {}
-                lost[index][name] = taken
+            if not taken:
+                continue
+            own_lost[index] = own_lost[index] or {}
+            own_lost[index][name] = taken
+            at = index
+            while at is not None and (at, name) not in passing:
+                entry = lost[at] = lost[at] or {}
+                entry[name] = entry.get(name, 0.0) + taken
+                at = parents[at]
+            if at is None:
                 zeroed_reads += taken
-        own_lost = [dict(entry) if entry else None for entry in lost]
-        for index in range(len(rows) - 1, -1, -1):
-            parent = parents[index]
-            if parent is not None and lost[index]:
-                above = lost[parent] = lost[parent] or {}
-                for name, taken in lost[index].items():
-                    above[name] = above.get(name, 0.0) + taken
+            else:
+                entry = gained[at] = gained[at] or {}
+                entry[name] = entry.get(name, 0.0) + taken
+                moved_reads += taken
         for index, row in enumerate(rows):
-            if not lost[index]:
+            if not (lost[index] or gained[index]):
                 continue
             old_total = to_float(row[tot_all]) if tot_all is not None and tot_all < len(row) else 0.0
-            for name, taken in lost[index].items():
+            for name, taken in (lost[index] or {}).items():
                 column = samples[name]["count"]
                 if column < len(row):
                     row[column] = format_like(max(to_float(row[column]) - taken, 0.0), row[column])
             for name in own_lost[index] or {}:
                 own = own_column[name]
                 row[own] = format_like(0.0, row[own])
+            for name, taken in (gained[index] or {}).items():
+                own = own_column[name]
+                row[own] = format_like(to_float(row[own]) + taken, row[own])
             if tot_all is not None and tot_all < len(row):
-                row[tot_all] = format_like(max(old_total - sum(lost[index].values()), 0.0), row[tot_all])
-            if tot_lvl is not None and tot_lvl < len(row) and own_lost[index]:
+                row[tot_all] = format_like(max(old_total - sum((lost[index] or {}).values()), 0.0), row[tot_all])
+            if tot_lvl is not None and tot_lvl < len(row):
                 row[tot_lvl] = format_like(
-                    max(to_float(row[tot_lvl]) - sum(own_lost[index].values()), 0.0), row[tot_lvl]
+                    max(to_float(row[tot_lvl]) - sum((own_lost[index] or {}).values())
+                        + sum((gained[index] or {}).values()), 0.0),
+                    row[tot_lvl],
                 )
             if perc is not None and tot_all is not None and max(perc, tot_all) < len(row) and old_total > 0:
                 row[perc] = format_like(to_float(row[perc]) * to_float(row[tot_all]) / old_total, row[perc])
@@ -546,7 +566,10 @@ def main():
         + (
             f"{len(controls)} control(s) vs {len(real)} sample(s); zeroed {zeroed_cells} cell(s) "
             f"holding {zeroed_reads:.0f} of {total_reads:.0f} reads "
-            f"({100 * zeroed_reads / total_reads if total_reads else 0:.1f}%) "
+            f"({100 * zeroed_reads / total_reads if total_reads else 0:.1f}%)"
+            + (f", and {moved_reads:.0f} more now counted at a row above that clears the controls, "
+               if moved_reads else " ")
+            + ""
             f"below {args.ratio:g}x the control {args.statistic} "
             f"(floored at {floor_cpm:.2f} CPM = {args.floor_reads:g} read(s) in a "
             f"{control_depth:.0f}-read control"

@@ -2001,9 +2001,12 @@ Every row there counts its whole clade, so `Bacteria` holds all of a bacterial
 blank and fails in every library. It was zeroed while the species beneath it
 kept their reads: 131 of 133 libraries in one cohort. A row is still judged on
 its clade, but a failing row now loses only the reads assigned to that row
-itself, in that row and in every row above it, the root included. Each row goes
-on counting what survives beneath it, and a library's classified total is what
-is left.
+itself. Where a row above it clears the controls in that library, those reads
+are counted there, as reads of that clade that cannot be placed lower: a genus
+that is twenty times the blanks stays so when none of its species is, one by
+one. Where no row above passes, they leave every row above, the root included.
+Each row goes on counting what survives beneath it, and a library's classified
+total is what is left.
 
 Note that **only the failing cells are zeroed**; a taxon that fails in _every_
 library leaves by the usual route, as a taxid the abundance filter removes. The

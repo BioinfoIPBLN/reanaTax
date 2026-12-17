@@ -413,3 +413,46 @@ def test_the_depth_allowance_can_be_switched_off(tmp_path, run_script):
     evidence = read_tsv(tmp_path / "evidence.tsv", "taxid")
     assert evidence["100"]["verdict"] == "control_level_everywhere"
     assert evidence["100"]["samples_unreachable"] == "2"
+
+
+def test_reads_of_a_failing_species_stay_with_a_genus_that_passes(tmp_path, run_script):
+    """Forty species of one genus hold 30 reads each in a sample of 100,000, and
+    none clears the bar of 10 reads per 10,000 of a blank that holds none of
+    them... one by one. Together they are 1,200 reads against a genus the blank
+    holds 2 reads of. The genus passes, so its count stands and the species'
+    reads are counted at the genus; before, each species row was zeroed and the
+    genus row went on showing 1,200 reads that no row beneath it held."""
+    samples = ["S1", "NC1"]
+    species = [(f"Speciesbacter sp{i}", str(2000 + i)) for i in range(40)]
+    rows = [
+        (0, "U", "0", "unclassified", {"S1": 0, "NC1": 0}, {"S1": 0, "NC1": 0}),
+        (0, "R", "1", "root", {"S1": 100000, "NC1": 30000}, {"S1": 0, "NC1": 0}),
+        (1, "G", "500", "Speciesbacter", {"S1": 1200, "NC1": 2}, {"S1": 0, "NC1": 2}),
+    ]
+    rows += [(2, "S", taxid, name, {"S1": 30, "NC1": 0}, {"S1": 30, "NC1": 0}) for name, taxid in species]
+    rows += [(1, "G", "600", "Otherbacter", {"S1": 98800, "NC1": 29998}, {"S1": 98800, "NC1": 29998})]
+    header = ["perc", "tot_all", "tot_lvl"]
+    for sample in samples:
+        header += [f"{sample}_all", f"{sample}_lvl"]
+    header += ["lvl_type", "taxid", "name"]
+    lines = ["#" + "\t".join(header)]
+    for depth, rank, taxid, name, clade, own in rows:
+        fields = ["0.0000", str(sum(clade.values())), str(sum(own.values()))]
+        for sample in samples:
+            fields += [str(clade[sample]), str(own[sample])]
+        lines.append("\t".join(fields + [rank, taxid, "  " * depth + name]))
+    (tmp_path / "bracken.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    result = run_filter(run_script, tmp_path, "--controls", "NC1")
+
+    assert result.returncode == 0, result.stderr
+    evidence = read_tsv(tmp_path / "evidence.tsv", "taxid")
+    assert evidence["500"]["verdict"] == "kept"
+    assert evidence["2000"]["verdict"] == "control_level_everywhere"
+    table = kreport_rows(tmp_path / "filtered.tsv")
+    assert (table["500"]["S1_all"], table["500"]["S1_lvl"]) == ("1200", "1200")
+    assert (table["2000"]["S1_all"], table["2000"]["S1_lvl"]) == ("0", "0")
+    # Otherbacter is the blank's own and fails with no row above it to pass.
+    assert table["600"]["S1_all"] == "0"
+    assert table["1"]["S1_all"] == "1200"
+    assert "counted at a row above" in result.stderr
