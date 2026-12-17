@@ -32,14 +32,35 @@ Duplication on its own also condemns a real organism sequenced deeply enough. A
 small genome runs out of distinct minimizers long before it runs out of reads,
 so its duplication climbs with depth: on PRISM's CLID benchmark a flat limit of
 100 removed RSV at a million reads and rubella at 15,000, each the top species
-of its run. So the limit rises with coverage, to --max-duplication x coverage /
---duplication-coverage, once a taxon's breadth is genome-scale: at least
---duplication-min-distinct distinct minimizers. The floor is what keeps
-single-locus calls out. A taxon the database holds only as a barcode is "fully
-covered" by a few hundred minimizers; across every benchmark run so far, one of
-the 529 taxa the flat limit condemned clears both bars (squirrel monkey
-retrovirus, a real cell-line passenger at 80% coverage), and both real
-infections it condemned do.
+of its run. So the limit is lifted once a taxon's breadth is shown, and breadth
+is a matter of how much of the reference was covered and by how many distinct
+minimizers: at least --duplication-min-distinct (1000) for a taxon covering
+just over --duplication-coverage (1%) of its reference, falling to
+--duplication-covered-min-distinct (100) for one covering
+--duplication-covered-fraction (half) or more; see distinct_needed(). The floor
+is what keeps single-locus calls out. A taxon the database holds only as a
+barcode or one rRNA stretch is "fully covered" by a few dozen minimizers, and
+reads piled on one gene of a large genome cover a fraction of a percent of it.
+
+Two things about that rule were different before, and both were measured on
+the 243 vectors_v2 result sets and the 48 benchmark runs with reports on disk.
+
+The limit used to rise in proportion to coverage instead of being lifted, which
+still condemns a real organism once it is deep enough: a metapneumovirus
+infection at 11 million reads (CLID), the dengue target of a mosquito infection
+study, a mock community's Bifidobacterium. And the breadth floor used to be
+1000 distinct minimizers at any coverage, which a reference shorter than about
+5 kb cannot reach however completely it is covered: a 2.5 kb mitovirus with 877
+of its 881 minimizers hit was dropped from all 14 libraries of its study.
+
+Every library is judged on its own numbers, and a taxon's verdict is its best
+showing: it is kept when one library holding at least --min-reads of it passes
+every threshold. The numbers are never mixed across libraries. Doing that (the
+most distinct anywhere with the lowest duplication anywhere) let one stray read
+in a second library, which always shows a duplication of a few, acquit a taxon
+piled thousands deep on a handful of minimizers in the library that matters. In
+the 138 whole-genome blanks of the PRISM benchmark that loophole kept some 430
+taxa the thresholds condemn in every library deep enough to judge.
 
 Those numbers are Kraken2 2.1's. Kraken2 2.17 counts minimizer hits that 2.1
 undercounted, about three times as many, so the same reads show a higher
@@ -79,6 +100,7 @@ this test can do anything; below that it is refused up front.
 import argparse
 import csv
 import gzip
+import math
 import os
 import re
 import sys
@@ -309,19 +331,85 @@ def correlation_test(per_sample, ranks, args):
     return results
 
 
+def distinct_needed(coverage, args):
+    """Distinct minimizers that show breadth at this coverage, or None when the
+    coverage is too low for any number to.
+
+    --duplication-min-distinct at --duplication-coverage, falling log-linearly
+    to --duplication-covered-min-distinct at --duplication-covered-fraction and
+    flat above it: the more of its reference a taxon covers, the fewer distinct
+    minimizers it takes to rule out a single locus. With the defaults that is
+    1000 at 1% of the reference, 258 at 10% and 100 from 50% up.
+    """
+    low, high = args.duplication_coverage, args.duplication_covered_fraction
+    if low <= 0 or coverage is None or coverage <= low:
+        return None
+    genome_scale, covered = args.duplication_min_distinct, args.duplication_covered_min_distinct
+    if high <= low or covered <= 0 or covered >= genome_scale:
+        return genome_scale
+    if coverage >= high:
+        return covered
+    position = math.log(coverage / low) / math.log(high / low)
+    return genome_scale * (covered / genome_scale) ** position
+
+
 def duplication_limit(row, args):
-    """The highest duplication a taxon may show: --max-duplication, raised in
-    proportion to its coverage once its breadth is genome-scale."""
-    limit = args.max_duplication
+    """The highest duplication a taxon may show in one library:
+    --max-duplication, and no limit at all once its breadth is shown.
+
+    Duplication only separates a pile on one locus from a real organism while
+    the organism is still finding new minimizers. Past that point every further
+    read re-hits one already seen, so duplication climbs with depth without
+    bound, for a real genome exactly as for an artefact, and what tells them
+    apart is how much was covered. A limit that merely rose with coverage (the
+    previous rule) therefore still condemned real organisms once they were deep
+    enough: a metapneumovirus infection at 11 million reads in the CLID
+    benchmark, the dengue target of a mosquito infection study.
+    """
+    needed = distinct_needed(row["coverage"], args)
+    if needed is not None and row["distinct"] is not None and row["distinct"] >= needed:
+        return math.inf
+    return args.max_duplication
+
+
+def breadth_reasons(row, args):
+    """Which breadth thresholds one library's numbers fail, as a list."""
+    reasons = []
+    if row["distinct"] is not None and row["distinct"] < args.min_distinct:
+        reasons.append("few_distinct")
+    if row["duplication"] is not None and row["duplication"] > duplication_limit(row, args):
+        reasons.append("high_duplication")
     if (
-        args.duplication_coverage > 0
+        args.min_coverage > 0
         and row["coverage"] is not None
-        and row["distinct"] is not None
-        and row["distinct"] >= args.duplication_min_distinct
-        and row["coverage"] > args.duplication_coverage
+        and row["coverage"] < args.min_coverage
     ):
-        limit *= row["coverage"] / args.duplication_coverage
-    return limit
+        reasons.append("low_coverage")
+    return reasons
+
+
+def best_showing(libraries, args):
+    """The one library a taxon is judged in, with how many were judged and passed.
+
+    Every library holding at least --min-reads of the taxon is judged on its own
+    numbers; a library below the gate cannot show breadth either way and is not
+    judged. The taxon's showing is a library that passes every threshold if
+    there is one, and otherwise the library that came closest: fewest failed
+    thresholds, then the most distinct minimizers. All the evidence reported for
+    the taxon comes from that one library, so the verdict can be checked against
+    the row.
+
+    Taking each quantity from whichever library showed it best (the most
+    distinct anywhere, the lowest duplication anywhere) does not work: one or
+    two reads always show a duplication of a few, so a single stray read in
+    another library switched the duplication test off.
+    """
+    judged = [row for row in libraries if row["reads"] >= args.min_reads]
+    pool = judged or libraries
+    scored = [(len(breadth_reasons(row, args)), -(row["distinct"] or 0), index) for index, row in enumerate(pool)]
+    shown = pool[min(scored)[2]]
+    passing = sum(1 for row in judged if not breadth_reasons(row, args))
+    return shown, len(judged), passing
 
 
 def verdict(row, args):
@@ -333,16 +421,7 @@ def verdict(row, args):
     # a taxon the correlation could not judge carries `correlation` as None.
     if row.get("correlation") is not None and not row["correlation"]["passed"]:
         reasons.append("no_correlation")
-    if row["distinct"] is not None and row["distinct"] < args.min_distinct:
-        reasons.append("few_distinct")
-    if row["duplication"] is not None and row["duplication"] > duplication_limit(row, args):
-        reasons.append("high_duplication")
-    if (
-        args.min_coverage > 0
-        and row["coverage"] is not None
-        and row["coverage"] < args.min_coverage
-    ):
-        reasons.append("low_coverage")
+    reasons.extend(breadth_reasons(row, args))
     return "+".join(reasons) if reasons else None
 
 
@@ -368,11 +447,20 @@ def main():
     parser.add_argument("--max-duplication", type=float, default=100,
                         help="...and its observed/distinct ratio must stay below this")
     parser.add_argument("--duplication-coverage", type=float, default=0.01,
-                        help="above this coverage the duplication limit rises in proportion, "
-                             "to max-duplication x coverage / this. 0 keeps the limit flat")
+                        help="above this coverage a taxon with enough distinct minimizers has "
+                             "shown its breadth and is held to no duplication limit. 0 keeps the "
+                             "limit flat for every taxon")
     parser.add_argument("--duplication-min-distinct", type=float, default=1000,
-                        help="...but only for a taxon with at least this many distinct "
-                             "minimizers/k-mers, i.e. genome-scale breadth rather than one locus")
+                        help="...enough being this many distinct minimizers/k-mers at that "
+                             "coverage, i.e. genome-scale breadth rather than one locus")
+    parser.add_argument("--duplication-covered-fraction", type=float, default=0.5,
+                        help="...and fewer the more of its reference the taxon covers, down to "
+                             "--duplication-covered-min-distinct at this fraction. 0 keeps "
+                             "--duplication-min-distinct at every coverage")
+    parser.add_argument("--duplication-covered-min-distinct", type=float, default=100,
+                        help="distinct minimizers/k-mers that show breadth for a taxon covering "
+                             "--duplication-covered-fraction of its reference: what separates a "
+                             "small genome from a marker fragment")
     parser.add_argument("--min-coverage", type=float, default=0.0,
                         help="...and cover at least this fraction of its reference (0 disables)")
     parser.add_argument("--correlation-filter", action="store_true",
@@ -421,11 +509,11 @@ def main():
                 file=sys.stderr,
             )
 
-    # A taxon is judged at its BEST showing across samples: the most distinct
-    # minimizers and the lowest duplication it managed anywhere. Breadth in one
-    # library is enough to show the organism is real; demanding it in every
-    # library would just penalise the shallow ones.
-    best = {}
+    # A taxon is judged at its BEST showing across samples: breadth in one
+    # library is enough to show the organism is real, and demanding it in every
+    # library would just penalise the shallow ones. The showing is one library,
+    # though, judged on its own numbers; see best_showing().
+    libraries = {}
     # Per-taxon vectors across samples, for the correlation test. Kept beside
     # `best` rather than derived from it: `best` is a collapse, and a collapse
     # is exactly what a correlation cannot be computed from.
@@ -440,28 +528,21 @@ def main():
                 total = db_totals.get(taxid)
                 if total:
                     row["coverage"] = row["distinct"] / total
-            entry = best.get(taxid)
-            if entry is None:
-                best[taxid] = dict(row, samples=1, best_in=sample)
-                continue
-            entry["samples"] += 1
-            entry["reads"] = max(entry["reads"], row["reads"])
-            if (row["distinct"] or 0) > (entry["distinct"] or 0):
-                entry["distinct"] = row["distinct"]
-                entry["observed"] = row["observed"]
-                entry["best_in"] = sample
-            # Best = most breadth: the lowest duplication and highest coverage
-            # the taxon reached in any single library.
-            if row["duplication"] is not None:
-                entry["duplication"] = (
-                    row["duplication"] if entry["duplication"] is None
-                    else min(entry["duplication"], row["duplication"])
-                )
-            if row["coverage"] is not None:
-                entry["coverage"] = (
-                    row["coverage"] if entry["coverage"] is None
-                    else max(entry["coverage"], row["coverage"])
-                )
+            row["shown_in"] = sample
+            libraries.setdefault(taxid, []).append(row)
+
+    best = {}
+    for taxid, rows in libraries.items():
+        shown, judged, passing = best_showing(rows, args)
+        # `reads` stays the most the taxon reached anywhere: it is what the read
+        # gate and the table's ordering go by. Everything else is the showing's.
+        best[taxid] = dict(
+            shown,
+            reads=max(row["reads"] for row in rows),
+            samples=len(rows),
+            libraries_judged=judged,
+            libraries_passing=passing,
+        )
 
     if not best:
         raise SystemExit(
@@ -489,6 +570,7 @@ def main():
             "distinct", "observed", "duplication", "coverage", "duplication_limit",
             "cor_samples", "rho_reads_observed", "rho_reads_distinct",
             "rho_observed_distinct", "cor_q_max", "verdict",
+            "libraries_judged", "libraries_passing", "shown_in",
         ])
         for taxid in sorted(best, key=lambda t: -best[t]["reads"]):
             row = best[taxid]
@@ -501,13 +583,14 @@ def main():
                 taxid, row["rank"], row["name"], int(row["reads"]), row["samples"],
                 fmt(row["distinct"], 0), fmt(row["observed"], 0),
                 fmt(row["duplication"], 3), fmt(row["coverage"], 6),
-                fmt(duplication_limit(row, args), 1),
+                fmt_limit(duplication_limit(row, args)),
                 cor["n"] if cor else "NA",
                 fmt(cor["rho_reads_observed"], 3) if cor else "NA",
                 fmt(cor["rho_reads_distinct"], 3) if cor else "NA",
                 fmt(cor["rho_observed_distinct"], 3) if cor else "NA",
                 fmt(cor["q_max"], 6) if cor else "NA",
                 call,
+                row["libraries_judged"], row["libraries_passing"], row["shown_in"],
             ])
             if reason:
                 dropped.append(taxid)
@@ -540,13 +623,20 @@ def main():
         f"[minimizer_filter] {len(best)} taxa: "
         + ", ".join(f"{count} {call}" for call, count in sorted(counts.items()))
         + f" (>= {args.min_distinct:g} distinct, duplication <= {args.max_duplication:g}"
-        + (f" rising with coverage above {args.duplication_coverage:g} at >= {args.duplication_min_distinct:g} distinct"
+        + (f", lifted above {args.duplication_coverage:g} coverage for >= {args.duplication_min_distinct:g} distinct"
+           + (f" falling to {args.duplication_covered_min_distinct:g} at {args.duplication_covered_fraction:g} coverage"
+              if args.duplication_covered_fraction > args.duplication_coverage else "")
            if args.duplication_coverage > 0 else "")
         + (f", coverage >= {args.min_coverage:g}" if args.min_coverage > 0 else "")
         + f", gate {args.min_reads:g} reads); {len(dropped)} taxid(s) listed for removal.",
         file=sys.stderr,
     )
     return 0
+
+
+def fmt_limit(value):
+    """A duplication limit for the evidence table: 'inf' once breadth is shown."""
+    return "inf" if math.isinf(value) else fmt(value, 1)
 
 
 def fmt(value, places=1):

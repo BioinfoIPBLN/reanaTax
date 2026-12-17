@@ -788,14 +788,35 @@ Coverage is off by default because it is confounded with depth: a genuinely rare
 organism also covers little of its reference. Turn it on when your libraries are
 deep enough that a real taxon should be well covered.
 
-**The duplication limit rises with coverage.** A small genome sequenced deeply
-runs out of distinct minimizers long before it runs out of reads, so its
-duplication climbs with depth, and a flat limit condemns exactly the organisms
-that are there in force: on PRISM's CLID benchmark, with Kraken2 2.1's counts,
-the flat 100 removed RSV at a million reads and rubella at 15,000, each the top
-species of its run. Above `--minimizer_duplication_coverage` (0.01) the limit
-becomes `--minimizer_max_duplication × coverage / 0.01`. With Kraken2's 300, RSV
-at 10% coverage may reach 3,000 and rubella at 3.5% may reach 1,050.
+**Each library is judged on its own numbers.** A taxon's verdict is its best
+showing: it is kept when one library holding at least `--minimizer_min_reads` of
+it passes every threshold, so breadth in one library is enough and a shallow
+library is not held against it. The numbers are never mixed across libraries.
+Taking the most distinct anywhere with the lowest duplication anywhere does not
+work: one or two reads always show a duplication of a few, so a single stray
+read in a second library (index hopping is enough) switched the duplication test
+off. On the 138 whole-genome blanks of the PRISM benchmark that kept some 430
+taxa the thresholds condemn in every library deep enough to judge. The evidence
+table names the library a verdict rests on (`shown_in`) and says how many
+libraries were judged and how many passed.
+
+**The duplication limit is lifted once breadth is shown.** A genome sequenced
+deeply runs out of distinct minimizers long before it runs out of reads, so its
+duplication climbs with depth without bound, and any limit condemns exactly the
+organisms that are there in force: on PRISM's CLID benchmark, with Kraken2 2.1's
+counts, the flat 100 removed RSV at a million reads and rubella at 15,000, each
+the top species of its run, and a limit that only rose with coverage still
+removed a metapneumovirus infection at 11 million reads and the dengue target of
+a mosquito infection study. Past saturation, what separates a real organism
+from reads piled on one locus is how much of the reference was covered and by
+how many distinct minimizers, so that is what lifts the limit:
+
+| coverage of the reference                              | distinct minimizers needed                        |
+| ------------------------------------------------------ | ------------------------------------------------- |
+| up to `--minimizer_duplication_coverage` (0.01)        | none is enough: the flat limit applies            |
+| just above it                                          | `--minimizer_duplication_min_distinct` (1000)     |
+| in between                                             | log-linear between the two: 258 at 10%            |
+| `--minimizer_duplication_covered_fraction` (0.5) or more | `--minimizer_duplication_covered_min_distinct` (100) |
 
 The two classifiers have different defaults because their counts differ.
 Kraken2 2.17 counts minimizer hits that 2.1 undercounted. On PRISM's CLID runs,
@@ -804,16 +825,24 @@ call stayed the same, and 300 reproduced 2.1's decisions at 100 in all but 48
 of 13,118 per-run calls, none of them a known infection. KrakenUniq's k-mer
 counts did not change, so it keeps 100.
 
-That only applies to a taxon with at least `--minimizer_duplication_min_distinct`
-(1000) distinct minimizers, roughly 5 kb of sequence at Kraken2's defaults. A
-taxon the database holds only as a barcode is fully covered by a few hundred,
-and without the floor it would ride the raised limit straight through. Across
-the benchmark runs so far, 1 of the 529 taxa the flat limit condemned clears
-both bars (squirrel monkey retrovirus, a real cell-line passenger at 80%
-coverage), and so do both real infections it condemned. Lower the floor for
-viruses smaller than ~5 kb, such as HBV; set the coverage to 0 for the old flat
-limit. The evidence table's `duplication_limit` column shows the limit each
-taxon was held to.
+A thousand distinct minimizers is roughly 5 kb of sequence at Kraken2's
+defaults: more than one gene or one rRNA operon. A reference shorter than that
+can never hold as many, which is why fewer are asked the more of it is covered:
+a 2.5 kb mitovirus with 877 of its 881 minimizers hit was dropped from all 14
+libraries of its study under a floor of 1000 at any coverage. A hundred at half
+the reference still keeps marker fragments out, because a taxon the database
+holds as one rRNA or barcode stretch is covered end to end by a few dozen. On
+the 48 benchmark runs with reports on disk the taxa the lower floor lets through
+are phiX-like phages and two protists, none of them in a blank; on 243 vector
+and mock studies it is mostly small RNA viruses at 50-100% coverage. Set
+`--minimizer_duplication_covered_fraction 0` to ask 1000 at every coverage, and
+`--minimizer_duplication_coverage 0` for a flat limit on every taxon. The
+evidence table's `duplication_limit` column shows the limit each taxon was held
+to, `inf` once its breadth is shown.
+
+A verdict belongs to the reads assigned to that taxon and not to the row: where
+a condemned genus, family or domain has species that survive, its row stays in
+the filtered Kraken2 table, holding what survives beneath it.
 
 #### Where the numbers come from
 

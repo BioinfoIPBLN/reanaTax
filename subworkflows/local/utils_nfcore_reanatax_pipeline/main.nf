@@ -1039,7 +1039,7 @@ def redactPipelineInfo(outdir) {
 //
 //
 // The minimizer-evidence thresholds, gathered so the taxonomy subworkflows take
-// one argument rather than seven positional numbers it would be easy to
+// one argument rather than nine positional numbers it would be easy to
 // transpose. The duplication limit's default depends on the classifier (see
 // --minimizer_max_duplication in nextflow.config).
 //
@@ -1052,6 +1052,8 @@ def minimizerThresholds(String classifier) {
         distinct_scale: params.minimizer_distinct_scale,
         duplication_coverage: params.minimizer_duplication_coverage,
         duplication_min_distinct: params.minimizer_duplication_min_distinct,
+        duplication_covered_fraction: params.minimizer_duplication_covered_fraction,
+        duplication_covered_min_distinct: params.minimizer_duplication_covered_min_distinct,
     ]
 }
 

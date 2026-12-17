@@ -198,7 +198,7 @@ A sample in which Kraken2 classified nothing (its report holds only the `unclass
 <summary>Output files</summary>
 
 - `minimizer_filter/` (with `--minimizer_filter`)
-  - `*.minimizer_evidence.tsv`: every taxon with its reads, distinct minimizers, duplication, coverage, the duplication limit it was held to (it rises with coverage for genome-scale taxa) and verdict. With `--minimizer_correlation` it also carries the three Spearman coefficients and the largest of their BH-adjusted p-values.
+  - `*.minimizer_evidence.tsv`: every taxon with the most reads it reached in any library, then the distinct minimizers, duplication and coverage of the one library its verdict rests on (`shown_in`), the duplication limit it was held to there (`inf` once its breadth is shown), the verdict, and how many libraries were judged (`libraries_judged`, those with at least `--minimizer_min_reads` of it) and passed (`libraries_passing`). With `--minimizer_correlation` it also carries the three Spearman coefficients and the largest of their BH-adjusted p-values.
   - `*.minimizer_drop.txt`: the taxids that failed.
 - `rrna_share/` (with `--rrna_annotation`)
   - `reanatax.rrna_share.tsv`: per taxon across the cohort, its reads, how many were rRNA, the share, the largest share in any one sample, and the minimizer verdict, coverage and duplication beside them. Taxa with fewer than 10 reads are left out.
