@@ -715,6 +715,14 @@ def validateInputParameters() {
     if (params.quantify_host && !params.gtf) {
         error("--quantify_host needs an annotation: add --gtf. Counts are taken from the host BAM of the first reference given.")
     }
+    // --save_host_bam false is more than a publishing switch: the split
+    // aligners then write no host BAM at all (their output streams straight
+    // into the non-host FASTQs), and on no route is one sorted and handed to
+    // featureCounts. The run used to finish without host counts and without a
+    // word.
+    if (params.quantify_host && !params.save_host_bam) {
+        error("--quantify_host cannot run with --save_host_bam false: featureCounts counts from the sorted host BAM, and without --save_host_bam none is written. Leave --save_host_bam on, or drop --quantify_host; --host_transcripts gives host gene counts without a BAM.")
+    }
 
     // Validate the method names up front rather than at the point of use, so a
     // typo fails in seconds instead of after the classification has run.

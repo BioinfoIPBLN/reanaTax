@@ -141,7 +141,12 @@ workflow PREPARE_HOST_REFERENCE {
                 // GCA_* assemblies live in GenBank, GCF_* in RefSeq. Getting this
                 // wrong is the single most common ncbi-genome-download failure.
                 def section = is_accession && host_accession.toString().startsWith('GCA_') ? 'genbank' : 'refseq'
-                def meta = [id: query.toString().replaceAll(/[^A-Za-z0-9._-]/, '_'), section: section]
+                // by_taxid is what conf/modules.config narrows a taxid query to
+                // the reference assembly on. An accession query carries no such
+                // key at all, rather than a false one, so that its meta, and
+                // with it the cached download and every task built on it, is
+                // the same as before the key existed.
+                def meta = [id: query.toString().replaceAll(/[^A-Za-z0-9._-]/, '_'), section: section] + (is_accession ? [:] : [by_taxid: true])
 
                 NCBIGENOMEDOWNLOAD(
                     channel.value(meta),

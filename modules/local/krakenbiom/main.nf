@@ -53,22 +53,39 @@ process KRAKENBIOM {
     """
     mkdir -p named
 
-    # Matched by name rather than by position: `set -e -o pipefail` makes a
-    # missing file an unexplained abort, so the loop looks and then says so.
-    for name in ${meta.names}; do
-        found=''
-        for candidate in reports/"\${name}".*; do
-            if [ -e "\${candidate}" ]; then
-                found="\${candidate}"
-                break
+    # Matched by name rather than by position, and by the whole name. Every
+    # report is `<sample id><ending>` with one ending for the task, because one
+    # process named them all. `reports/<sample id>.*` does not find a sample's
+    # own report: for `S1` it also matches the report of a sample called
+    # `S1.b`, and that one sorts first. So the ending is worked out before any
+    # report is read. It is the one that gives every sample a staged file, and
+    # with as many reports as samples only one ending can.
+    names=(${meta.names})
+    ending=''
+    for candidate in reports/"\${names[0]}".*; do
+        candidate_ending="\${candidate#"reports/\${names[0]}"}"
+        missing=''
+        for name in "\${names[@]}"; do
+            if [ ! -e "reports/\${name}\${candidate_ending}" ]; then
+                missing="\${name}"
             fi
         done
-        if [ -z "\${found}" ]; then
-            echo "KRAKENBIOM: no report staged for sample \${name}" >&2
-            exit 1
+        if [ -z "\${missing}" ]; then
+            ending="\${candidate_ending}"
+            break
         fi
+    done
+
+    # `set -e -o pipefail` makes a missing file an unexplained abort, so this
+    # looks and then says so.
+    if [ -z "\${ending}" ]; then
+        echo "KRAKENBIOM: the staged reports do not pair with the samples: no file-name ending gives each of \${names[*]} a report among \$(ls reports | tr '\\n' ' ')" >&2
+        exit 1
+    fi
+
+    for name in "\${names[@]}"; do
         awk -F'\\t' -v OFS='\\t' 'NF >= 8 { print \$1, \$2, \$3, \$6, \$7, \$8; next } { print }' \\
-            "\${found}" > "named/\${name}.txt"
+            "reports/\${name}\${ending}" > "named/\${name}.txt"
     done
 
     kraken-biom \\

@@ -1,8 +1,11 @@
 // One table for the cohort, from the per-sample MetaPhlAn profiles.
 //
-// merge_metaphlan_tables.py ships with MetaPhlAn and keys the columns off the
-// input file names, so the profiles are staged under `<sample>_metaphlan.txt`
-// upstream and the column headers come out as sample ids.
+// merge_metaphlan_tables.py ships with MetaPhlAn and names each column after
+// its input file, less the extension. The profiles arrive as
+// `<sample>_metaphlan.txt`, which would head the columns `<sample>_metaphlan`,
+// and a join by sample id against the Bracken table or the metadata would then
+// match nothing. They are linked under `<sample>.txt` first, so the column
+// headers come out as sample ids.
 process METAPHLAN_MERGE {
     tag "${meta.id}"
     label 'process_single'
@@ -25,7 +28,12 @@ process METAPHLAN_MERGE {
     script:
     def prefix = task.ext.prefix ?: "${meta.id}"
     """
-    merge_metaphlan_tables.py profiles/*_metaphlan.txt > ${prefix}.tsv
+    mkdir -p named
+    for profile in profiles/*_metaphlan.txt; do
+        ln -s "../\${profile}" "named/\$(basename "\${profile}" _metaphlan.txt).txt"
+    done
+
+    merge_metaphlan_tables.py named/*.txt > ${prefix}.tsv
     """
 
     stub:

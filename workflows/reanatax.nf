@@ -345,14 +345,18 @@ workflow REANATAX {
             .map { meta, reads -> [meta.id, meta, reads] }
             .join(FASTQ_QC_TRIM.out.fastp_json.map { meta, json -> [meta.id, json] }, remainder: true)
             // remainder: true exists so a sample with reads but NO fastp JSON
-            // (--skip_trimming) still gets classified. It also lets the mirror
-            // case through - a sample with a JSON and no reads - as a null path,
-            // which surfaces as "Path value cannot be null" on a process whose
-            // own error message then fails to render. Keeping the first case and
+            // (--skip_trimming) still gets classified: it arrives as
+            // [id, meta, reads, null]. It also lets the mirror case through - a
+            // sample with a JSON and no reads - and that one has another shape.
+            // join stands in for the whole missing side with ONE null, so it is
+            // [id, null, json], three elements. Keeping the first case and
             // dropping the second is what this filter does; a sample that lost
             // its reads upstream is an upstream bug, and it should not be
-            // rediscovered here as an unrecoverable crash.
-            .filter { _id, _meta, reads, _json -> reads }
+            // rediscovered here as an unrecoverable crash. The closure takes
+            // the tuple whole for that reason: one with four parameters cannot
+            // be called with three elements, and stopped the run on the very
+            // case it was there to drop.
+            .filter { entry -> entry.size() == 4 && entry[2] }
             .map { _id, meta, reads, json ->
                 def observed = json ? meanReadLength(json) : null
                 // An archived database cannot be listed until it is unpacked, so
