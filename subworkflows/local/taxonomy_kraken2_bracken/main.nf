@@ -54,7 +54,7 @@ workflow TAXONOMY_KRAKEN2_BRACKEN {
     host_kmer_settings // map: taxid, max_fraction, min_reads
     decontam_settings // map: metadata, neg_column, neg_value, conc_column, method, threshold, batch_column, batch_combine - or null
     shuffle_settings // map: method, seed, max_reads, max_ratio, min_reads - or null
-    control_settings // map: controls, ratio, statistic, min_reads, floor_reads, prevalence, prevalence_min_reads - or null
+    control_settings // map: controls, ratio, statistic, min_reads, floor_reads, depth_allowance, prevalence, prevalence_min_reads - or null
     assembly_settings // map: assembler, pool, groups, min_reads, min_length, min_contigs, filter - or null
     host_clade // map: taxid, rank - or null
     drop_non_microbial // boolean: drop animals, plants and synthetic/unclassified sequences
@@ -627,6 +627,7 @@ workflow TAXONOMY_KRAKEN2_BRACKEN {
             control_settings.statistic,
             control_settings.min_reads,
             control_settings.floor_reads,
+            control_settings.depth_allowance,
             control_settings.prevalence,
             control_settings.prevalence_min_reads,
         )
@@ -668,6 +669,7 @@ workflow TAXONOMY_KRAKEN2_BRACKEN {
                 control_settings.statistic,
                 control_settings.min_reads,
                 control_settings.floor_reads,
+                control_settings.depth_allowance,
                 control_settings.prevalence,
                 control_settings.prevalence_min_reads,
             )

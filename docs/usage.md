@@ -1872,15 +1872,16 @@ kept in a library only where it exceeds that level by a stated margin.
 --negative_controls 'metadata.tsv:condition:Empty Well' --control_ratio 20 --control_min_reads 30
 ```
 
-| Parameter                | Default | Meaning                                             |
-| ------------------------ | ------- | --------------------------------------------------- |
-| `--negative_controls`    | —       | which libraries are the controls; four forms below  |
-| `--control_ratio`        | 10      | multiple of the control level a taxon must reach    |
-| `--control_statistic`    | `mean`  | `mean`/`median`/`max` of the controls               |
-| `--control_min_reads`    | 2       | reads needed before the ratio is consulted          |
-| `--control_floor_reads`  | 1       | the control level never falls below this many reads |
-| `--prevalence_filter`    | 0       | drop taxa in this fraction of libraries; 0 = off    |
-| `--prevalence_min_reads` | 1       | reads for `--prevalence_filter` to count a library  |
+| Parameter                   | Default | Meaning                                                                 |
+| --------------------------- | ------- | ----------------------------------------------------------------------- |
+| `--negative_controls`       | —       | which libraries are the controls; four forms below                      |
+| `--control_ratio`           | 10      | multiple of the control level a taxon must reach                        |
+| `--control_statistic`       | `mean`  | `mean`/`median`/`max` of the controls                                   |
+| `--control_min_reads`       | 2       | reads needed before the ratio is consulted                              |
+| `--control_floor_reads`     | 1       | the control level never falls below this many reads                     |
+| `--control_depth_allowance` | 10      | controls this many times shallower than the median library set no share |
+| `--prevalence_filter`       | 0       | drop taxa in this fraction of libraries; 0 = off                        |
+| `--prevalence_min_reads`    | 1       | reads for `--prevalence_filter` to count a library                      |
 
 `--negative_controls` takes any of four forms, so a cohort that already declares
 its blanks for `--decontam` does not declare them twice:
@@ -1967,10 +1968,42 @@ with no classified reads; with none left, no cell is zeroed. A blank of a few
 hundred classified reads still sets a strict bar: one read in it is thousands of
 CPM.
 
+**Blanks far shallower than the libraries do not set a share.** A taxon holding
+a tenth of a blank has a bar of ten tenths of the library, which no count can
+clear. Where the blanks are as deep as the samples that is the honest answer:
+blank and sample are made of the same thing. In a blank of two thousand reads
+beside libraries of six hundred thousand it is not. An _Anopheles_ 16S cohort
+lost _Thorsellia_ (17 million reads) from all 161 libraries to seven blanks
+holding 1,300-2,500 reads of it each, and another lost _Cupriavidus_, the first
+genus in its paper, to one blank of 769 reads. Where the median library is more
+than `--control_depth_allowance` times as deep as the controls' mean depth, the
+bar therefore stops rising at that depth: a deeper library needs
+`--control_ratio` times the reads the controls would hold there. The log says
+when this is in force. It is a cautious relaxation, not an acquittal:
+_Thorsellia_ comes back in the 38 libraries that hold more than about 190,000
+reads of it. If your blanks are that shallow and you know the organism is real,
+`--control_depth_allowance 1` compares reads with reads; `0` restores the
+share-only rule. Where the controls are within the allowance of the median
+library nothing changes, and on the benchmark cohorts with blanks of ordinary
+depth no verdict moved.
+
+The evidence table's `samples_unreachable` counts the libraries in which no
+count could have cleared the bar, and the log names the largest such taxa. Read
+it before trusting a `control_level_everywhere` on an abundant taxon.
+
 **The root and the unclassified row of the Kraken2 report are not judged.** The
 root holds every classified read, so it could never reach `--control_ratio`
 times the blanks' level; it was zeroed in every sample, and the abundance filter,
 which divides by the root, then stopped filtering the Kraken2 table.
+
+**A higher-rank row of the Kraken2 report keeps what survives beneath it.**
+Every row there counts its whole clade, so `Bacteria` holds all of a bacterial
+blank and fails in every library. It was zeroed while the species beneath it
+kept their reads: 131 of 133 libraries in one cohort. A row is still judged on
+its clade, but a failing row now loses only the reads assigned to that row
+itself, in that row and in every row above it, the root included. Each row goes
+on counting what survives beneath it, and a library's classified total is what
+is left.
 
 Note that **only the failing cells are zeroed**; a taxon that fails in _every_
 library leaves by the usual route, as a taxid the abundance filter removes. The

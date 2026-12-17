@@ -36,6 +36,7 @@ process ABUNDANCE_CONTROL {
     val statistic
     val min_reads
     val floor_reads
+    val depth_allowance
     val prevalence
     val prevalence_min_reads
 
@@ -70,6 +71,7 @@ process ABUNDANCE_CONTROL {
         --statistic ${statistic} \\
         --min-reads ${min_reads} \\
         --floor-reads ${floor_reads} \\
+        --depth-allowance ${depth_allowance} \\
         --prevalence ${prevalence} \\
         --prevalence-min-reads ${prevalence_min_reads} \\
         --output ${prefix}.control_filtered.tsv \\

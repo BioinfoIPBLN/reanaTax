@@ -1233,6 +1233,7 @@ def controlSettings() {
         statistic: params.control_statistic,
         min_reads: params.control_min_reads,
         floor_reads: params.control_floor_reads,
+        depth_allowance: params.control_depth_allowance,
         prevalence: prevalence,
         prevalence_min_reads: params.prevalence_min_reads,
     ]

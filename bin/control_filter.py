@@ -52,6 +52,35 @@ reads-per-million reaches 73.5% specificity at full recall where raw reads
 reaches 61.8% - and without it the threshold means a different thing in every
 library.
 
+A share is only a fair yardstick between libraries of like depth, though, and a
+blank is often not one. Two things follow, and both were measured on the
+benchmark cohorts that carry blanks:
+
+  * A taxon holding a tenth of a blank has a bar of ten tenths of the library,
+    which no count can clear. In the blanks that are as deep as the samples that
+    is the honest answer - the blank is made of the same thing as the sample.
+    In a blank of two thousand reads beside libraries of six hundred thousand it
+    is not: an Anopheles 16S cohort lost Thorsellia, 17 million reads and the
+    genus the mosquito is known for, to seven blanks holding 1,300-2,500 reads
+    of it each, and another lost the genus its paper reports first to one blank
+    of 769 reads. A blank that shallow is what a few hundred hopped reads look
+    like, and it carries the composition of the plate around it. So where the
+    typical library is more than --depth-allowance times as deep as the
+    controls, the bar stops rising at that depth: a deeper library needs
+    --ratio times the reads the controls would hold there, not a share no
+    library can reach. Where the controls are within that allowance of the
+    typical library nothing changes, and a library much deeper than its
+    neighbours is judged on share like the rest - its contaminants scale with
+    it, as the plate showed.
+
+  * On a Kraken2 report every row counts its whole clade, so `Bacteria` holds
+    all of a bacterial blank and could never be ten times it: the row was zeroed
+    in 131 of 133 libraries of one cohort while the species beneath it kept
+    their reads. A row is still judged on its clade - that is the best-powered
+    measurement of it - but the verdict now falls on the reads assigned to that
+    row itself. They are taken out of the row and of every row above it, and
+    each row goes on counting what survives beneath it.
+
 --prevalence answers a different and much cruder question, for the cohorts that
 have no controls at all: is this taxon in EVERY library? A reagent contaminant
 introduced at extraction is; a biological signal usually is not. On the same
@@ -74,7 +103,10 @@ import statistics
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from filter_abundance import column_totals, fraction_state, read_table, rescale_fractions, taxid_column, to_float
+from filter_abundance import (
+    clade_parents, column_totals, format_like, fraction_state, header_index, read_table,
+    rescale_fractions, taxid_column, to_float,
+)
 
 # Per-sample column suffixes across the two combined layouts this pipeline
 # produces. `_num`/`_all` carry the counts; `_frac`/`_lvl` travel with them and
@@ -187,6 +219,13 @@ def main():
                              "0 disables, and restores that hole. A control with no more than "
                              "--ratio x this many classified reads (1 read if 0) is left out as too "
                              "shallow to measure a level.")
+    parser.add_argument("--depth-allowance", type=float, default=10.0,
+                        help="where the median real library is more than this many times as "
+                             "deep as the controls, the bar is a share of the library only up to "
+                             "that depth: a deeper library needs --ratio times the reads the "
+                             "controls would hold there. Without it a taxon holding 1/--ratio of "
+                             "a blank far shallower than the samples can pass in no library, "
+                             "however many reads it has. 0 disables: share only.")
     parser.add_argument("--min-reads", type=float, default=2,
                         help="a cell also needs this many reads before the ratio is consulted. "
                              "A single read cannot clear any margin meaningfully, and a taxon "
@@ -254,6 +293,25 @@ def main():
         1e6 * args.floor_reads / control_depth if (controls and control_depth and args.floor_reads > 0) else 0.0
     )
 
+    # Controls far shallower than the cohort are no yardstick for a share.
+    # Beyond this depth the bar then stops rising with the library; where the
+    # typical library is within the allowance there is no cap at all.
+    depth_cap = None
+    if args.depth_allowance > 0 and control_depth and real:
+        typical = statistics.median([totals[samples[name]["count"]] for name in real])
+        if typical > args.depth_allowance * control_depth:
+            depth_cap = args.depth_allowance * control_depth
+
+    # A combine_kreports table is a hierarchy: `<s>_all` counts the clade and
+    # `<s>_lvl` the reads assigned to the row itself. A Bracken table is flat.
+    parents = clade_parents(header, rows)
+    own_column = {}
+    if parents is not None:
+        for name, entry in samples.items():
+            own_column[name] = next(
+                (c for c in entry["companion"] if header[c].strip().endswith("_lvl")), None
+            )
+
     taxid_col = taxid_column(header)
 
     def taxid_of(row):
@@ -267,12 +325,18 @@ def main():
     fractions = fraction_state(header, rows)
     condemned, evidence, zeroed_cells, zeroed_reads, total_reads = [], [], 0, 0.0, 0.0
     zeroed_pairs = []
+    failed = []      # (row index, sample) of every cell that fails; applied after the loop
+    unreachable = [] # (reads, name) of taxa whose bar no count could clear in some library
     counts = {}
-    for row in rows:
+    if parents is not None:
+        # Each read once: the classified total, not the sum of every clade row.
+        total_reads = sum(totals[entry["count"]] for entry in samples.values())
+    for index, row in enumerate(rows):
         seen = [name for name in samples
                 if reads(row, samples[name]["count"]) >= args.prevalence_min_reads]
         row_reads = sum(reads(row, entry["count"]) for entry in samples.values())
-        total_reads += row_reads
+        if parents is None:
+            total_reads += row_reads
 
         # The root and the unclassified row of a Kraken2 table are not taxa,
         # and neither test can mean anything for them. The root holds every
@@ -287,7 +351,7 @@ def main():
         # Bound before the branch, because a row condemned by --prevalence never
         # reaches the control test and the evidence row is written for every
         # row regardless of which test spoke.
-        level, kept_in, zeroed_in, judged = 0.0, [], [], False
+        level, kept_in, zeroed_in, judged, no_way = 0.0, [], [], False, 0
 
         # --prevalence first, and it condemns the whole row: it is a statement
         # about the taxon across the cohort, not about any one library, so
@@ -311,16 +375,23 @@ def main():
                 column = samples[name]["count"]
                 if reads(row, column) <= 0:
                     continue
-                passes = reads(row, column) >= args.min_reads and cpm(row, column) > args.ratio * level
+                if depth_cap is not None and totals[column] > depth_cap:
+                    # A library far deeper than the controls: the bar is what
+                    # the controls would hold at the cap, in reads.
+                    bar = args.ratio * level * depth_cap / 1e6
+                    clears = reads(row, column) > bar
+                    no_way += bar >= totals[column]
+                else:
+                    clears = cpm(row, column) > args.ratio * level
+                    no_way += args.ratio * level >= 1e6
+                passes = reads(row, column) >= args.min_reads and clears
                 (kept_in if passes else zeroed_in).append(name)
             for name in zeroed_in:
-                entry = samples[name]
                 zeroed_pairs.append((taxid_of(row), name))
-                zeroed_reads += reads(row, entry["count"])
                 zeroed_cells += 1
-                for column in [entry["count"]] + entry["companion"]:
-                    if column < len(row):
-                        row[column] = "0"
+                failed.append((index, name))
+            if no_way:
+                unreachable.append((row_reads, row[name_col].strip() if name_col is not None and name_col < len(row) else taxid_of(row)))
             if zeroed_in and not kept_in:
                 verdict = "control_level_everywhere"
             elif zeroed_in:
@@ -349,7 +420,57 @@ def main():
             len(kept_in) if judged else "NA",
             len(zeroed_in) if judged else "NA",
             verdict,
+            no_way if judged else "NA",
         ])
+
+    # The verdicts are applied only now, so that every row above was judged on
+    # the counts the table arrived with.
+    if parents is None:
+        for index, name in failed:
+            row, entry = rows[index], samples[name]
+            zeroed_reads += reads(row, entry["count"])
+            for column in [entry["count"]] + entry["companion"]:
+                if column < len(row):
+                    row[column] = "0"
+    elif failed:
+        # A failing row loses the reads assigned to it, and so does every row
+        # above. Rows are written parent first, so walking them backwards
+        # reaches every child before its parent.
+        tot_all, tot_lvl, perc = (header_index(header, name) for name in ("tot_all", "tot_lvl", "perc"))
+        lost = [None] * len(rows)
+        for index, name in failed:
+            own = own_column.get(name)
+            taken = reads(rows[index], own) if own is not None else 0.0
+            if taken:
+                lost[index] = lost[index] or {}
+                lost[index][name] = taken
+                zeroed_reads += taken
+        own_lost = [dict(entry) if entry else None for entry in lost]
+        for index in range(len(rows) - 1, -1, -1):
+            parent = parents[index]
+            if parent is not None and lost[index]:
+                above = lost[parent] = lost[parent] or {}
+                for name, taken in lost[index].items():
+                    above[name] = above.get(name, 0.0) + taken
+        for index, row in enumerate(rows):
+            if not lost[index]:
+                continue
+            old_total = to_float(row[tot_all]) if tot_all is not None and tot_all < len(row) else 0.0
+            for name, taken in lost[index].items():
+                column = samples[name]["count"]
+                if column < len(row):
+                    row[column] = format_like(max(to_float(row[column]) - taken, 0.0), row[column])
+            for name in own_lost[index] or {}:
+                own = own_column[name]
+                row[own] = format_like(0.0, row[own])
+            if tot_all is not None and tot_all < len(row):
+                row[tot_all] = format_like(max(old_total - sum(lost[index].values()), 0.0), row[tot_all])
+            if tot_lvl is not None and tot_lvl < len(row) and own_lost[index]:
+                row[tot_lvl] = format_like(
+                    max(to_float(row[tot_lvl]) - sum(own_lost[index].values()), 0.0), row[tot_lvl]
+                )
+            if perc is not None and tot_all is not None and max(perc, tot_all) < len(row) and old_total > 0:
+                row[perc] = format_like(to_float(row[perc]) * to_float(row[tot_all]) / old_total, row[perc])
 
     # A zeroed cell is carry-over, not this library's organism, so its reads
     # leave that library's denominator and the surviving fractions are
@@ -369,6 +490,7 @@ def main():
         handle.write("\t".join([
             "taxid", "name", "reads", "libraries_seen", "prevalence", "controls",
             "control_cpm", "threshold_cpm", "samples_kept", "samples_zeroed", "verdict",
+            "samples_unreachable",
         ]) + "\n")
         for entry in sorted(evidence, key=lambda e: -to_float(e[2])):
             handle.write("\t".join(str(field) for field in entry) + "\n")
@@ -427,8 +549,25 @@ def main():
             f"({100 * zeroed_reads / total_reads if total_reads else 0:.1f}%) "
             f"below {args.ratio:g}x the control {args.statistic} "
             f"(floored at {floor_cpm:.2f} CPM = {args.floor_reads:g} read(s) in a "
-            f"{control_depth:.0f}-read control). "
+            f"{control_depth:.0f}-read control"
+            + (
+                f"; the controls are more than {args.depth_allowance:g}x shallower than the median "
+                f"library, so in libraries of more than {depth_cap:.0f} classified reads the bar is "
+                f"held at what the controls would hold at that depth"
+                if depth_cap is not None
+                else ""
+            )
+            + "). "
             if controls
+            else ""
+        )
+        + (
+            f"for {len(unreachable)} taxa no count could clear the bar in at least one library, "
+            f"because the bar there is the whole library or more (samples_unreachable in the "
+            f"evidence table); the largest: "
+            + ", ".join(f"{name} ({total:.0f} reads)" for total, name in sorted(unreachable, reverse=True)[:8])
+            + ". "
+            if unreachable
             else ""
         )
         + (

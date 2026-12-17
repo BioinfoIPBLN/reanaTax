@@ -248,7 +248,9 @@ def test_the_root_and_unclassified_rows_are_not_judged(tmp_path, run_script):
     assert result.returncode == 0, result.stderr
     lines = (tmp_path / "filtered.tsv").read_text(encoding="utf-8").splitlines()
     root = next(line.split("\t") for line in lines if line.endswith("\tR\t1\troot"))
-    assert root[3] == "1000000"  # S1_all
+    # S1_all: the root is not judged, and goes on counting what is left beneath
+    # it once Reagentella's 100,000 reads are gone.
+    assert root[3] == "900000"
     evidence = read_tsv(tmp_path / "evidence.tsv", "taxid")
     assert "1" not in evidence and "0" not in evidence
     assert evidence["100"]["verdict"] == "kept"
@@ -266,3 +268,148 @@ def test_the_root_and_unclassified_rows_are_not_judged(tmp_path, run_script):
     drop = (tmp_path / "drop.txt").read_text(encoding="utf-8").split()
     assert "1" not in drop and "0" not in drop
     assert "100" in drop
+
+
+def kreport_rows(path):
+    with open(path, encoding="utf-8") as handle:
+        lines = [line.rstrip("\n") for line in handle]
+    header = next(line for line in lines if line.startswith("#perc"))[1:].split("\t")
+    return {
+        fields[header.index("taxid")]: dict(zip(header, fields))
+        for fields in (line.split("\t") for line in lines if not line.startswith("#"))
+    }
+
+
+def test_a_clade_row_keeps_what_survives_beneath_it(tmp_path, run_script):
+    """`Bacteria` holds all of a bacterial blank, so its clade can never be 10x
+    the blanks': it was zeroed while the species beneath it kept their reads. A
+    failing row loses the reads assigned to it and no more. Here it has none of
+    its own, so it ends as the sum of what survives beneath it, and the evidence
+    says that no count could have cleared its bar."""
+    write_kreport(tmp_path / "bracken.tsv")
+
+    result = run_filter(run_script, tmp_path, "--controls", "NC1,NC2")
+
+    assert result.returncode == 0, result.stderr
+    evidence = read_tsv(tmp_path / "evidence.tsv", "taxid")
+    assert evidence["2"]["verdict"] == "control_level_everywhere"
+    assert evidence["2"]["samples_unreachable"] == "2"
+    assert evidence["100"]["samples_unreachable"] == "0"
+    rows = kreport_rows(tmp_path / "filtered.tsv")
+    for sample in ("S1", "S2"):
+        assert rows["2"][f"{sample}_all"] == "900000"
+        assert rows["100"][f"{sample}_all"] == "900000"
+        assert (rows["300"][f"{sample}_all"], rows["300"][f"{sample}_lvl"]) == ("0", "0")
+    # Controls are never changed.
+    assert rows["2"]["NC1_all"] == "10000"
+    assert rows["300"]["NC1_all"] == "9990"
+    # tot_all follows the per-sample columns: 200,000 reads left Bacteria.
+    assert rows["2"]["tot_all"] == "1820000"
+    assert rows["300"]["tot_all"] == "19980"
+    assert "Bacteria" in result.stderr and "no count could clear the bar" in result.stderr
+
+
+def test_a_failing_row_loses_its_own_reads_and_keeps_its_species(tmp_path, run_script):
+    """A blank full of one species condemns the genus row, whose clade is the
+    blank's too. The sample's own species, absent from the blank, stays, and
+    the genus row goes on counting it - without the reads assigned to the genus
+    itself, which are the ones the verdict is about."""
+    samples = ["S1", "NC1"]
+    rows = [
+        # depth, rank, taxid, name, clade reads, own reads
+        (0, "U", "0", "unclassified", {"S1": 0, "NC1": 0}, {"S1": 0, "NC1": 0}),
+        (0, "R", "1", "root", {"S1": 100000, "NC1": 100000}, {"S1": 0, "NC1": 0}),
+        (1, "G", "286", "Pseudomonas", {"S1": 100000, "NC1": 100000}, {"S1": 5000, "NC1": 5000}),
+        (2, "S", "287", "Pseudomonas aeruginosa", {"S1": 95000, "NC1": 0}, {"S1": 95000, "NC1": 0}),
+        (2, "S", "294", "Pseudomonas fluorescens", {"S1": 0, "NC1": 95000}, {"S1": 0, "NC1": 95000}),
+    ]
+    header = ["perc", "tot_all", "tot_lvl"]
+    for sample in samples:
+        header += [f"{sample}_all", f"{sample}_lvl"]
+    header += ["lvl_type", "taxid", "name"]
+    lines = ["#" + "\t".join(header)]
+    for depth, rank, taxid, name, clade, own in rows:
+        fields = ["0.0000", str(sum(clade.values())), str(sum(own.values()))]
+        for sample in samples:
+            fields += [str(clade[sample]), str(own[sample])]
+        lines.append("\t".join(fields + [rank, taxid, "  " * depth + name]))
+    (tmp_path / "bracken.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    result = run_filter(run_script, tmp_path, "--controls", "NC1")
+
+    assert result.returncode == 0, result.stderr
+    evidence = read_tsv(tmp_path / "evidence.tsv", "taxid")
+    assert evidence["286"]["verdict"] == "control_level_everywhere"
+    assert evidence["287"]["verdict"] == "kept"
+    table = kreport_rows(tmp_path / "filtered.tsv")
+    assert (table["286"]["S1_all"], table["286"]["S1_lvl"]) == ("95000", "0")
+    assert (table["287"]["S1_all"], table["287"]["S1_lvl"]) == ("95000", "95000")
+    assert table["1"]["S1_all"] == "95000"
+    assert (table["286"]["tot_all"], table["286"]["tot_lvl"]) == ("195000", "5000")
+
+
+DEEP = ["S1", "S2", "NC1"]
+# One blank of 2,000 reads beside a library of 600,000 and one of 15,000.
+DEEP_TAXA = [
+    # The cohort's own organism, which is also most of the blank.
+    ("100", "Thorsellia anophelis", {"S1": 500000, "S2": 12000, "NC1": 1600}),
+    ("200", "Realbacter verus", {"S1": 99000, "S2": 2900, "NC1": 0}),
+    # As many reads in the deep library as in the blank.
+    ("300", "Reagentella ubiquita", {"S1": 1000, "S2": 100, "NC1": 400}),
+]
+
+
+def test_a_shallow_blank_does_not_set_a_bar_no_library_can_reach(tmp_path, run_script):
+    """Thorsellia is 80% of a 2,000-read blank, so its bar as a share is 800% of
+    the library. The median library is more than --depth-allowance times as deep
+    as the blank, so in a library beyond that depth the bar is held at --ratio
+    times the reads the blank would hold there (10 x 0.8 x 20,000 = 160,000
+    reads), which 500,000 reads clear and Reagentella's 1,000 do not (10 x 0.2
+    x 20,000 = 40,000). A library within the allowance is judged on share."""
+    write_counts_table(tmp_path / "bracken.tsv", DEEP_TAXA, DEEP)
+
+    result = run_filter(run_script, tmp_path, "--controls", "NC1")
+
+    assert result.returncode == 0, result.stderr
+    evidence = read_tsv(tmp_path / "evidence.tsv", "taxid")
+    assert evidence["100"]["verdict"] == "control_level_somewhere"
+    assert evidence["100"]["samples_unreachable"] == "1"
+    assert evidence["300"]["verdict"] == "control_level_everywhere"
+    filtered = read_tsv(tmp_path / "filtered.tsv", "taxonomy_id")
+    assert filtered["100"]["S1_num"] == "500000"
+    assert filtered["100"]["S2_num"] == "0"
+    assert filtered["200"]["S1_num"] == "99000"
+    assert filtered["300"]["S1_num"] == "0"
+    assert "20000 classified reads" in result.stderr
+
+
+def test_a_deep_library_among_shallow_ones_is_judged_on_share(tmp_path, run_script):
+    """Where the typical library is within --depth-allowance of the blanks, the
+    blanks are a fair yardstick and nothing is relaxed: one library forty times
+    deeper than its neighbours carries forty times their contamination."""
+    samples = ["S1", "S2", "S3", "NC1"]
+    taxa = [
+        (taxid, name, {**counts, "S3": counts["S2"]}) for taxid, name, counts in DEEP_TAXA
+    ]
+    write_counts_table(tmp_path / "bracken.tsv", taxa, samples)
+
+    result = run_filter(run_script, tmp_path, "--controls", "NC1")
+
+    assert result.returncode == 0, result.stderr
+    evidence = read_tsv(tmp_path / "evidence.tsv", "taxid")
+    assert evidence["100"]["verdict"] == "control_level_everywhere"
+    assert evidence["100"]["samples_unreachable"] == "3"
+    assert "shallower than the median" not in result.stderr
+
+
+def test_the_depth_allowance_can_be_switched_off(tmp_path, run_script):
+    """--depth-allowance 0 is the share-only rule: a taxon holding a tenth of the
+    blank passes in no library."""
+    write_counts_table(tmp_path / "bracken.tsv", DEEP_TAXA, DEEP)
+
+    result = run_filter(run_script, tmp_path, "--controls", "NC1", "--depth-allowance", 0)
+
+    assert result.returncode == 0, result.stderr
+    evidence = read_tsv(tmp_path / "evidence.tsv", "taxid")
+    assert evidence["100"]["verdict"] == "control_level_everywhere"
+    assert evidence["100"]["samples_unreachable"] == "2"
