@@ -217,6 +217,13 @@ def clade_parents(header, rows):
     spaces a level, as Kraken2's report does, so a row's parent is the nearest
     row above it with a shallower indent. A Bracken table has no `lvl_type`
     column and is flat.
+
+    This holds only for a table that still has every row combine_kreports
+    wrote. Once rows are gone, a row whose parent was removed sits under
+    whatever shallower row happens to precede it, which can be its parent's
+    sibling, and nothing in the table tells the two apart. A table that has been
+    filtered once must not be filtered again; start from the unfiltered
+    combine_kreports table.
     """
     name = header_index(header, "name")
     if header_index(header, "lvl_type") is None or name is None:
