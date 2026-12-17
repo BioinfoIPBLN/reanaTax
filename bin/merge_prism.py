@@ -37,6 +37,21 @@ import statistics
 import sys
 
 
+def fmt_number(value):
+    """Six significant digits, and never fewer than a count needs.
+
+    `{:.6g}` alone rounds anything above 999,999: 12,124,416 reads were written
+    as 1.21244e+07. A whole number is written whole, and a larger fraction with
+    two decimals.
+    """
+    value = float(value)
+    if value.is_integer() and abs(value) < 1e15:
+        return str(int(value))
+    if abs(value) >= 1e6:
+        return f"{value:.2f}"
+    return f"{value:.6g}"
+
+
 def sample_name(path):
     base = os.path.basename(path)
     for suffix in ("-counts.csv", ".counts.csv", ".csv"):
@@ -124,7 +139,7 @@ def main():
                         row.append("0" if label == "reads" else "NA")
                     else:
                         value = entry[index]
-                        row.append("NA" if value is None else f"{value:.6g}")
+                        row.append("NA" if value is None else fmt_number(value))
                 handle.write("\t".join(row) + "\n")
 
     rows, dropped = [], []

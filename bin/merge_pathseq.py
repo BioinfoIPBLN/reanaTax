@@ -41,6 +41,21 @@ import sys
 QUANTITIES = ("score", "score_normalized", "reads", "unambiguous")
 
 
+def fmt_number(value):
+    """Six significant digits, and never fewer than a count needs.
+
+    `{:.6g}` alone rounds anything above 999,999: 12,124,416 reads were written
+    as 1.21244e+07. A whole number is written whole, and a larger fraction with
+    two decimals.
+    """
+    value = float(value)
+    if value.is_integer() and abs(value) < 1e15:
+        return str(int(value))
+    if abs(value) >= 1e6:
+        return f"{value:.2f}"
+    return f"{value:.6g}"
+
+
 def open_maybe_gzip(path):
     return gzip.open(path, "rt", errors="replace") if str(path).endswith(".gz") else open(
         path, encoding="utf-8", errors="replace"
@@ -148,7 +163,7 @@ def main():
                 row = [taxid, name, rank, kingdom]
                 for sample in samples:
                     value = per_sample[sample].get(taxid, {}).get(quantity, 0.0)
-                    row.append(f"{value:.6g}")
+                    row.append(fmt_number(value))
                 handle.write("\t".join(row) + "\n")
 
     with open(f"{args.prefix}_lineage.tsv", "w", encoding="utf-8") as handle:

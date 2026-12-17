@@ -128,19 +128,28 @@ def dinuc_shuffle(sequence, rng):
     if len(vertices) == 1:
         return sequence
 
-    # A random arborescence towards `last`: for every other vertex, keep drawing
-    # one of its outgoing edges until the walk it starts reaches `last`.
-    for _attempt in range(100):
-        tree_edge = {}
-        for vertex in vertices:
-            if vertex == last or not edges.get(vertex):
-                continue
-            tree_edge[vertex] = rng.choice(edges[vertex])
-        if _reaches(tree_edge, vertices, last):
-            break
-    else:
-        # Vanishingly unlikely, and a wrong answer here would be a silent one.
-        return mono_shuffle(sequence, rng)
+    # A random arborescence towards `last`, drawn with Wilson's algorithm: from
+    # each vertex not yet in the tree, follow a random outgoing edge at every
+    # step until the tree is reached, and keep the last edge taken from each
+    # vertex on the way. Every symbol but `last` has an edge leaving it and the
+    # read itself is a path from each of them to `last`, so the walk always
+    # arrives. Drawing one edge per vertex and starting over whenever they did
+    # not all lead to `last` gave up after 100 attempts on the reads where that
+    # is rare - one ending in its only `N`, say - and fell back to a plain
+    # permutation, which does not keep the dinucleotides.
+    tree_edge = {}
+    in_tree = {last}
+    for vertex in vertices:
+        taken = {}
+        current = vertex
+        while current not in in_tree:
+            taken[current] = rng.choice(edges[current])
+            current = taken[current]
+        current = vertex
+        while current not in in_tree:
+            tree_edge[current] = taken[current]
+            in_tree.add(current)
+            current = taken[current]
 
     walk_edges = {}
     for vertex, targets in edges.items():
@@ -163,21 +172,6 @@ def dinuc_shuffle(sequence, rng):
         out.append(following)
         current = following
     return "".join(out)
-
-
-def _reaches(tree_edge, vertices, last):
-    """True when every vertex with a tree edge walks into `last`."""
-    for vertex in vertices:
-        if vertex == last or vertex not in tree_edge:
-            continue
-        seen = set()
-        current = vertex
-        while current != last:
-            if current in seen or current not in tree_edge:
-                return False
-            seen.add(current)
-            current = tree_edge[current]
-    return True
 
 
 def shuffle_chunk(job):

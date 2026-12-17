@@ -133,3 +133,31 @@ def test_combine_kreports_table_is_refused(tmp_path, run_script):
     assert result.returncode != 0
     assert "combine_kreports" in result.stderr
     assert not (tmp_path / "correlation.tsv").exists()
+
+
+def test_a_grid_too_large_for_one_perfect_pair_says_so(tmp_path, run_script):
+    """Six samples: the smallest p is 2/6! = 0.0028. Over the 3 x 2 grid here one
+    perfect pair is callable; the log says so and does not warn. With the
+    threshold at 0.01 it takes two perfect pairs (0.0028 x 6 / 0.01 = 1.7), and
+    the table's header and the log say that an empty result is a limit of the
+    cohort."""
+    samples = ["S1", "S2", "S3", "S4", "S5", "S6"]
+    write_host(tmp_path / "host.tsv", samples, {k: v for k, v in HOST.items() if k != "GENE_ZERO"})
+    write_bracken(
+        tmp_path / "bracken.tsv", samples,
+        {name: entry for name, entry in MICROBES.items() if name.startswith(("Alpha", "Beta"))},
+    )
+    out = tmp_path / "correlation.tsv"
+    args = ["--host", tmp_path / "host.tsv", "--microbial", tmp_path / "bracken.tsv", "--output", out]
+
+    plain = run_script("host_microbe_correlation.py", *args)
+    assert plain.returncode == 0, plain.stderr
+    assert "one perfectly rank-correlated pair can be called" in plain.stderr
+    assert "WARNING" not in plain.stderr
+
+    strict = run_script("host_microbe_correlation.py", *args, "--p-threshold", "0.01")
+    assert strict.returncode == 0, strict.stderr
+    assert "WARNING" in strict.stderr
+    assert "at least 2 pairs must each be perfectly rank-correlated" in strict.stderr
+    header = out.read_text(encoding="utf-8").splitlines()[0]
+    assert "limit of the cohort" in header

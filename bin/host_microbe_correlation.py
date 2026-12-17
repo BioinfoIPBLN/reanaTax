@@ -197,18 +197,37 @@ def main():
         sys.exit("[host_microbe] nothing left to test after filtering: "
                  f"{len(host)} genes x {len(mic)} taxa")
 
+    # Under Benjamini-Hochberg the k pairs with the smallest p are called when
+    # p * pairs / k < alpha. No p can be under the floor, so `needed` pairs
+    # must each be perfectly rank-correlated before the first is called. More
+    # than there are pairs means no result is possible at all; more than one
+    # means a single perfect association is not enough, which with the default
+    # 2000 x 50 grid is every cohort under 11 samples. The message used to read
+    # "at most alpha/floor pairs could ever be called", which is not what that
+    # number is.
     floor = spearman_floor(n)
-    max_testable = int(args.p_threshold / floor) if floor > 0 else pairs
+    needed = int(floor * pairs / args.p_threshold) + 1
+    largest_grid = int(args.p_threshold / floor) if floor > 0 else pairs
     message = (f"{n} samples -> the smallest attainable Spearman p is 2/{n}! = {floor:.3g}; "
-               f"under BH at alpha={args.p_threshold} at most {max_testable} of the "
-               f"{pairs:,} gene x taxon pairs could ever be called significant")
-    if max_testable < 1 and not args.force:
+               f"under BH at alpha={args.p_threshold} over {pairs:,} gene x taxon pairs, "
+               + (f"no pair can be called significant whatever the data"
+                  if needed > pairs else
+                  f"at least {needed:,} pairs must each be perfectly rank-correlated before any is called"
+                  if needed > 1 else
+                  "one perfectly rank-correlated pair can be called"))
+    if needed > pairs and not args.force:
         sys.exit(f"[host_microbe] REFUSING: {message}. An empty result here would mean "
                  "'this cohort is too small to ask the question', not 'there are no "
                  "associations' - and the two are indistinguishable in the output file. "
                  "Add samples, cut the grid with --top-genes/--top-taxa, or pass --force "
                  "if you want the table anyway.")
-    print(f"[host_microbe] {message}", file=sys.stderr)
+    if needed > 1:
+        message += (f". An empty result is then a limit of the cohort, not evidence of no association; "
+                    f"a single perfect pair is callable only on a grid of at most {largest_grid:,} pairs "
+                    f"(--top-genes x --top-taxa)")
+        print(f"[host_microbe] WARNING: {message}", file=sys.stderr)
+    else:
+        print(f"[host_microbe] {message}", file=sys.stderr)
 
     results = []
     for taxon, tv in mic.items():

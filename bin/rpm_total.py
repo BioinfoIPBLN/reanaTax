@@ -116,7 +116,9 @@ def main():
             for col in cols:
                 size = sizes.get(samples[col])
                 count = to_float(row[col]) if col < len(row) else 0.0
-                values.append(f"{count * 1e6 / size:.6g}" if size else "NA")
+                rpm = count * 1e6 / size if size else None
+                # `{:.6g}` writes a million and above as 1e+06.
+                values.append("NA" if rpm is None else f"{rpm:.6g}" if rpm < 999999.5 else f"{rpm:.0f}")
             handle.write("\t".join([row[i] if i < len(row) else "" for i in annotation] + values) + "\n")
 
     unit = f"{args.column} / per_fragment" if args.fragments else args.column

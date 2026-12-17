@@ -41,3 +41,21 @@ def test_default_cutoff_is_a_median_score_of_0_2(tmp_path, run_script):
     with open(tmp_path / "cohort.prism_reads.tsv", encoding="utf-8") as handle:
         header = handle.readline().rstrip("\n").split("\t")
     assert header == ["taxonomy_id", "name", "S1", "S2"]
+
+
+def test_a_count_above_a_million_is_written_whole(tmp_path, run_script):
+    """`{:.6g}` rounded anything above 999,999: 12,124,416 reads became
+    1.21244e+07 in the cohort matrix."""
+    counts = tmp_path / "counts"
+    counts.mkdir()
+    write_counts(counts / "S1-counts.csv", [("Alpha bacterium", 1001, 12124416, 0.35)])
+
+    result = run_script("merge_prism.py", "--counts", counts / "S1-counts.csv", "--prefix", "cohort", cwd=tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    with open(tmp_path / "cohort.prism_reads.tsv", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle, delimiter="\t"))
+    assert rows[0]["S1"] == "12124416"
+    with open(tmp_path / "cohort.prism_score.tsv", encoding="utf-8") as handle:
+        scores = list(csv.DictReader(handle, delimiter="\t"))
+    assert scores[0]["S1"] == "0.35"

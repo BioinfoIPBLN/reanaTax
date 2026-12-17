@@ -469,6 +469,14 @@ def main():
         print("[filter_abundance] --min-reads ignored: no count columns in this table "
               "(a MetaPhlAn-style profile carries fractions only).", file=sys.stderr)
 
+    # Bracken prints `_frac` to five decimals, so 20 reads of 10 million are
+    # `0.00000`: a taxon that is there, written as one that is not. With
+    # --virus-min-rel-abundance 0 the test is "any at all", and such a virus
+    # failed it unless a drop list had happened to rewrite the column at full
+    # precision. A printed zero beside a positive count is read from the count.
+    beside = {column: (counts, denominator) for column, counts, denominator, _r, _s in fractions
+              if counts is not None}
+
     kept, dropped, below_floor = [], [], 0
     for row in rows:
         floor = args.min_rel_abundance
@@ -480,6 +488,11 @@ def main():
                 continue
             value = to_float(row[col])
             rel = value if already_frac else value / totals[col]
+            if already_frac and value == 0 and col in beside:
+                counts, denominator = beside[col]
+                reads = to_float(row[counts]) if counts < len(row) else 0.0
+                if reads > 0:
+                    rel = reads / denominator if denominator else sys.float_info.min
             if rel > floor:
                 hits += 1
         total_reads = sum(to_float(row[col]) for col in count_cols if col < len(row))

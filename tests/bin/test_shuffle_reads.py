@@ -119,3 +119,28 @@ def test_same_seed_gives_the_same_shuffle(tmp_path, run_script):
 
     assert outputs["a"] == outputs["b"]
     assert outputs["a"] != outputs["c"]
+
+
+def test_dinuc_holds_for_reads_ending_in_their_only_n(tmp_path, run_script):
+    """A read whose last base occurs nowhere else leaves one edge, of some
+    twenty-five leaving the base before it, that leads to the end. Drawing a
+    tree at random and starting over gave up on such reads and permuted them
+    plainly; every one of 3,000 keeps its dinucleotides now."""
+    rng = random.Random(3)
+    reads = [
+        (f"@r{index}", "".join(rng.choice("ACGT") for _ in range(100)) + "N", "+", "I" * 101)
+        for index in range(3000)
+    ]
+    write_fastq(tmp_path / "in.fastq.gz", reads, gz=True)
+    prefix = tmp_path / "S1"
+
+    result = run_script(
+        "shuffle_reads.py", "--reads", tmp_path / "in.fastq.gz", "--prefix", prefix,
+        "--method", "dinuc", "--seed", 42,
+    )
+
+    assert result.returncode == 0, result.stderr
+    shuffled = read_fastq_gz(next(tmp_path.glob("S1_shuffled*.fastq.gz")))
+    assert len(shuffled) == len(reads)
+    broken = sum(dinucleotides(new[1]) != dinucleotides(old[1]) for old, new in zip(reads, shuffled))
+    assert broken == 0

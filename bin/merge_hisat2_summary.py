@@ -45,6 +45,11 @@ def parse(path):
     with open(path, encoding="utf-8") as handle:
         text = handle.read()
 
+    # Given no reads HISAT2 prints `0 reads` and the rate, and nothing about
+    # the layout. That is a summary, of an empty chunk or an empty library.
+    if re.search(r"^\s*0\s+reads\s*$", text, re.M):
+        return None, {"total": 0}
+
     # "were paired" and "were unpaired" are mutually exclusive, and the
     # mate-level lines of a paired summary use the same wording as the only
     # alignment lines of a single-end one - so the layout has to be decided
@@ -132,7 +137,8 @@ def main():
             print(f"[merge_hisat2_summary] {path} holds no recognisable HISAT2 summary",
                   file=sys.stderr)
             continue
-        layouts.add(paired)
+        if paired is not None:
+            layouts.add(paired)
         for key, value in counts.items():
             totals[key] = totals.get(key, 0) + value
 
@@ -147,7 +153,12 @@ def main():
         sys.exit("[merge_hisat2_summary] chunk summaries disagree on whether the input "
                  "was paired; they cannot be from the same library")
 
-    text = render_paired(totals) if layouts.pop() else render_single(totals)
+    if not layouts:
+        # Every chunk was empty: the library has no reads, and the summary is
+        # the one HISAT2 writes for it, as an unchunked alignment would have.
+        text = "0 reads\n0.00% overall alignment rate\n"
+    else:
+        text = render_paired(totals) if layouts.pop() else render_single(totals)
     with open(args.output, "w", encoding="utf-8") as handle:
         handle.write(text)
 
