@@ -14,6 +14,20 @@
 # sampling fraction from library size. So the `_num` columns are used, never
 # `_frac`, and MetaPhlAn relative-abundance profiles are rejected rather than
 # silently rescaled.
+#
+# `lfc` is a log2 fold change whichever method ran. ALDEx2 works on log2 clr
+# values; ANCOM-BC2 fits a natural-log model, so its estimate is divided by
+# log(2) here. Until 2026-12-17 it was written as it came, and
+# --da_lfc_threshold 1 meant 2.72-fold for one method and 2-fold for the other.
+#
+# Every taxon that passes the filters is in the results. ANCOM-BC2 does not
+# test a taxon that is absent from one whole group (a "structural zero"): it
+# moves it out of its results into a separate table, which this script did not
+# read, so in an infected-against-control design the pathogen itself was in
+# neither the results nor the MultiQC table. Those taxa are now listed with
+# `status` saying which group lacks them, and `n_present_*` saying how many
+# samples of each group hold them: 12 of 12 against 0 of 12 is a finding, 1 of
+# 2 against 0 of 2 is not, and no p-value is made up for either.
 
 # Arguments are parsed by hand rather than with optparse: the ALDEx2 and
 # ANCOMBC biocontainers carry their Bioconductor stack and little else, and a
@@ -58,15 +72,16 @@ splitList <- function(x) {
 notTested <- function(reason) {
   method <- tolower(gsub("[^A-Za-z0-9]", "", opt$method))
   message("[differential_abundance] not tested: ", reason)
-  writeLines(paste(c("taxon", "lfc", "pvalue", "qvalue", "significant", "comparison"), collapse = "\t"),
+  writeLines(paste(c("taxon", "lfc", "pvalue", "qvalue", "significant", "comparison",
+                     "status", "n_present_sample", "n_present_ref"), collapse = "\t"),
              sprintf("%s.%s.results.tsv", opt$prefix, method))
   writeLines(c(
     sprintf("# id: 'reanatax_da_%s'", method),
     sprintf("# section_name: 'Differential abundance (%s)'", toupper(method)),
     sprintf("# description: '%s over %s was not tested: %s'", opt$sample_group, opt$ref_group, gsub("'", "", reason)),
     "# plot_type: 'table'",
-    paste(c("Taxon", "log2FC", "p", "adj.p"), collapse = "\t"),
-    paste(c("not tested", "", "", ""), collapse = "\t")
+    paste(c("Taxon", "log2FC", "p", "adj.p", "Status"), collapse = "\t"),
+    paste(c("not tested", "", "", "", ""), collapse = "\t")
   ), sprintf("%s.%s_mqc.tsv", opt$prefix, method))
   quit(save = "no", status = 0)
 }
@@ -150,13 +165,20 @@ if (method %in% c("aldex2", "aldex")) {
   if (covFormula) {
     mm <- model.matrix(as.formula(paste("~", paste(c(opt$grouping, covariates), collapse = " + "))), data = meta)
     clr <- aldex.clr(counts, mm, mc.samples = 128, denom = "all", verbose = FALSE)
-    glmRes <- aldex.glm(clr, mm)
+    # aldex.glm adjusts with Holm unless told otherwise, and every other path
+    # here reports Benjamini-Hochberg under the same column name.
+    glmRes <- if ("fdr.method" %in% names(formals(aldex.glm))) {
+      aldex.glm(clr, mm, fdr.method = "BH")
+    } else {
+      aldex.glm(clr, mm)
+    }
     coefName <- grep(paste0("^", opt$grouping, opt$sample_group), colnames(glmRes), value = TRUE)
     # ALDEx2 names the glm columns "<term>:Est", "<term>:pval", "<term>:pval.padj"
     # (older releases used "<term>Estimate"/"pval"/"pval.holm") - accept both.
     est <- grep("(Estimate|:Est)$", coefName, value = TRUE)
     pv  <- grep("(^|:)pval$", coefName, value = TRUE)
-    qv  <- grep("(pval\\.(padj|holm)|pval\\.fdr)$", coefName, value = TRUE)
+    # A release that only offers Holm (".holm") gets BH from its p-values below.
+    qv  <- grep("(pval\\.padj|pval\\.fdr|pval\\.BH)$", coefName, value = TRUE)
     if (length(est) == 0 || length(pv) == 0) {
       stop("ALDEx2 returned no coefficient for '", opt$grouping, "' (columns: ",
            paste(colnames(glmRes), collapse = ", "), ").")
@@ -209,10 +231,14 @@ if (method %in% c("aldex2", "aldex")) {
   if (is.na(coef)) stop("ANCOM-BC2 returned no coefficient for '", opt$grouping, "'.")
   suffix <- sub("^lfc_", "", coef)
   res <- data.frame(taxon = primary$taxon,
-                    lfc = primary[[coef]],
+                    # natural log to log2, as ALDEx2 reports and the threshold is defined
+                    lfc = primary[[coef]] / log(2),
                     pvalue = primary[[paste0("p_", suffix)]],
                     qvalue = primary[[paste0("q_", suffix)]],
                     stringsAsFactors = FALSE)
+  # The samples ancombc2 kept; presence is counted on the same ones.
+  counts <- counts[, passLib, drop = FALSE]
+  meta <- meta[passLib, , drop = FALSE]
 } else {
   stop("Unknown --method '", opt$method, "'; expected aldex2 or ancombc.")
 }
@@ -222,6 +248,31 @@ res$significant <- !is.na(res$qvalue) & res$qvalue < opt$p_threshold &
                    !is.na(res$lfc) & abs(res$lfc) >= opt$lfc_threshold
 comparison <- paste0(opt$sample_group, "_over_", opt$ref_group)
 res$comparison <- comparison
+res$status <- rep("tested", nrow(res))
+
+# Taxa the method returned no row for. For ANCOM-BC2 these are the structural
+# zeros; any other gap is named as such rather than left out.
+inSample <- as.character(meta[[opt$grouping]]) == opt$sample_group
+nPresentSample <- rowSums(counts[, inSample, drop = FALSE] > 0)
+nPresentRef <- rowSums(counts[, !inSample, drop = FALSE] > 0)
+untested <- setdiff(rownames(counts), res$taxon)
+if (length(untested)) {
+  status <- ifelse(nPresentRef[untested] == 0 & nPresentSample[untested] > 0, paste0("absent_in_", opt$ref_group),
+            ifelse(nPresentSample[untested] == 0 & nPresentRef[untested] > 0, paste0("absent_in_", opt$sample_group),
+                   "not_tested"))
+  extra <- data.frame(taxon = untested, lfc = NA_real_, pvalue = NA_real_, qvalue = NA_real_,
+                      significant = FALSE, comparison = comparison, status = unname(status),
+                      stringsAsFactors = FALSE)
+  # Most samples carrying it first: that is the order of how much each one says.
+  extra <- extra[order(-(nPresentSample[untested] + nPresentRef[untested]), extra$taxon), , drop = FALSE]
+  res <- rbind(res, extra)
+  message(sprintf("[differential_abundance] %d taxa are absent from one whole group and were not tested by %s; they are in the results with their status: %s%s",
+                  length(untested), toupper(method), paste(head(extra$taxon, 8), collapse = ", "),
+                  if (length(untested) > 8) ", ..." else ""))
+}
+res$n_present_sample <- unname(nPresentSample[res$taxon])
+res$n_present_ref <- unname(nPresentRef[res$taxon])
+nTested <- sum(res$status == "tested")
 
 write.table(res, sprintf("%s.%s.results.tsv", opt$prefix, method),
             sep = "\t", quote = FALSE, row.names = FALSE, na = "")
@@ -246,15 +297,17 @@ mqc <- sprintf("%s.%s_mqc.tsv", opt$prefix, method)
 writeLines(c(
   sprintf("# id: 'reanatax_da_%s'", method),
   sprintf("# section_name: 'Differential abundance (%s)'", toupper(method)),
-  sprintf("# description: 'Taxa differing between %s and %s, %s on the combined Bracken counts. Ranked by adjusted p-value; the full table and a volcano plot are in the differential_abundance/ output directory.'",
-          opt$sample_group, opt$ref_group, toupper(method)),
+  sprintf("# description: 'Taxa differing between %s and %s, %s on the combined Bracken counts. Ranked by adjusted p-value; the full table and a volcano plot are in the differential_abundance/ output directory.%s'",
+          opt$sample_group, opt$ref_group, toupper(method),
+          if (nTested < nrow(res)) sprintf(" %d taxa absent from one whole group were not tested; the ones most samples carry are listed last, with the group that lacks them.", nrow(res) - nTested) else ""),
   "# plot_type: 'table'",
   sprintf("# pconfig:\n#     id: 'reanatax_da_%s_table'\n#     title: 'reanaTax: differential abundance'", method),
-  paste(c("Taxon", "log2FC", "p", "adj.p"), collapse = "\t")
+  paste(c("Taxon", "log2FC", "p", "adj.p", "Status"), collapse = "\t")
 ), mqc)
-topN <- head(res, 25)
-write.table(data.frame(topN$taxon, signif(topN$lfc, 4), signif(topN$pvalue, 4), signif(topN$qvalue, 4)),
+topN <- rbind(head(res[res$status == "tested", , drop = FALSE], 25),
+              head(res[res$status != "tested", , drop = FALSE], 10))
+write.table(data.frame(topN$taxon, signif(topN$lfc, 4), signif(topN$pvalue, 4), signif(topN$qvalue, 4), topN$status),
             mqc, sep = "\t", quote = FALSE, row.names = FALSE, col.names = FALSE, append = TRUE, na = "")
 
 message(sprintf("[differential_abundance] %s: %d taxa tested, %d significant (adj.p < %.3g, |log2FC| >= %.3g).",
-                method, nrow(res), sum(res$significant, na.rm = TRUE), opt$p_threshold, opt$lfc_threshold))
+                method, nTested, sum(res$significant, na.rm = TRUE), opt$p_threshold, opt$lfc_threshold))

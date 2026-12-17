@@ -511,7 +511,8 @@ Only written with `--run_humann`. These are the files the bundled [exploreMetaTa
   - `<profiler>.taxpasta.tsv` for each of `kraken2`, `bracken`, `krakenuniq` and `metaphlan` that ran: `taxonomy_id` plus one count column per sample, from the raw per-sample outputs. With `--taxpasta_args '--add-name --add-rank'` and a taxdump, name and rank columns too. The extension follows `--taxpasta_format`.
 
 - `differential_abundance/` (with `--da_metadata`)
-  - `<comparison>.<method>.results.tsv`: one row per taxon tested - `lfc`, `pvalue`, `qvalue`, `significant`. `lfc` is always the sample group over the reference group.
+  - `<comparison>.<method>.results.tsv`: one row per taxon that passed the filters - `lfc`, `pvalue`, `qvalue`, `significant`, `status`, `n_present_sample`, `n_present_ref`. `lfc` is a log2 fold change, always the sample group over the reference group, with either method (ANCOM-BC2's natural-log estimate is converted). `qvalue` is Benjamini-Hochberg.
+  - `status` is `tested`, or `absent_in_<group>` for a taxon ANCOM-BC2 does not test because one whole group has no reads of it. Those rows carry no `lfc` or p-value and are never `significant`; `n_present_sample` and `n_present_ref` say how many samples of each group hold the taxon, which is what tells a pathogen in every infected sample from a taxon seen once. ALDEx2 tests such taxa itself.
   - Tested on `bracken/bracken_combined_<level>.verdicts.filtered.tsv`: the combined Bracken table with every drop applied (host taxon and clade, evidence filters, negative controls) but no abundance thresholds, which the methods apply themselves.
   - `<comparison>.<method>.volcano.png`: log2 fold change against -log10(p), significant taxa labelled.
 
