@@ -588,6 +588,15 @@ def validateInputParameters() {
         }
     }
 
+    // The single-cell matrix discards every read that carries a k-mer of the
+    // host taxid. That taxid is not derived from --host (a path or an accession
+    // names no taxon): it falls back to --host_carryover_taxid, whose default is
+    // human. On another host the fallback removes reads with human k-mers and
+    // keeps the real host's, with nothing in the output to say so.
+    if (params.single_cell && !params.skip_kraken2 && !params.sc_host_taxid && !params.host_kmer_taxid && params.host_carryover_taxid?.toString() == '9606') {
+        log.warn("--single_cell: reads carrying k-mers of taxid 9606 (human) are discarded from the cell-by-taxon matrix. 9606 is the default of --host_carryover_taxid and is not derived from --host. For another host set --sc_host_taxid (or --host_carryover_taxid) to its taxid, or the host's own reads stay in the matrix.")
+    }
+
     if (params.remove_rrna && !params.single_cell) {
         log.warn("--remove_rrna is correct for total-RNA / ribo-depleted libraries and wrong for poly(A)-selected ones, where most captured bacterial reads are rRNA (82-95% in CSI-Microbes' measurements). On a poly(A) library this deletes most of the microbial signal. Check the library type.")
     }

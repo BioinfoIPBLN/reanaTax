@@ -1441,6 +1441,12 @@ they cannot disagree**, and any taxon the filters remove is removed from both.
 | `--sc_ranks`           | `S,G`               | SAHMI           | ranks the matrix is tabulated at                             |
 | `--sc_umi_dedup`       | `true`              | **not** SAHMI   | count distinct UMIs, not reads                               |
 
+`--sc_host_taxid` is not derived from `--host`. Unset, it falls back to
+`--host_kmer_taxid` and then to `--host_carryover_taxid`, whose default is 9606
+(human). For any other host set it, or the reads discarded are those with human
+k-mers and the host's own stay in the matrix; the run warns at start-up when it
+is about to use the human default.
+
 Two of these are deliberate departures from SAHMI, and both are corrections:
 
 - **Barcodes come from STARsolo's corrected `CB` tag.** SAHMI's `sckmer.r` reads
@@ -1521,6 +1527,12 @@ have passed.
 > the one place the per-sample scope is not a problem: the matrix has a row per
 > library, so each list reaches its own rows and no others. The evidence table
 > is published either way.
+>
+> The test and the row it removes are not the same set of reads. The test sees
+> the reads Kraken2 assigned to that taxid itself; a matrix row also counts the
+> reads assigned beneath it. A genus on the list therefore loses its whole row,
+> species reads included, while a species row beneath it stays; a species on the
+> list loses its row while its reads stay inside the genus row.
 
 ### Which cell types carry which microbes (`--sc_cell_metadata`)
 
@@ -2031,6 +2043,18 @@ depth no verdict moved.
 The evidence table's `samples_unreachable` counts the libraries in which no
 count could have cleared the bar, and the log names the largest such taxa. Read
 it before trusting a `control_level_everywhere` on an abundant taxon.
+
+**Sibling species are judged one by one.** Each row is compared with the
+controls' level of that row alone. When the database splits one organism over
+several species labels, the genus as a whole can sit at control level while a
+sibling the blanks happened not to hold passes on a dozen reads: on a plate with
+index hopping from heavily infected wells, uninfected wells kept 13-35 reads of
+_Fusobacterium_ species the empty wells did not carry, though the genus row
+failed in those wells. The opposite rule, a species failing because its genus
+does, would remove a real pathogen whose genus is in the blank as another
+species. Read a species that passes under a failing genus with that in mind, and
+raise `--control_min_reads` where index hopping is likely (30 cleared all but
+one of those wells).
 
 **The root and the unclassified row of the Kraken2 report are not judged.** The
 root holds every classified read, so it could never reach `--control_ratio`
