@@ -1508,6 +1508,17 @@ list, like the taxa on three or fewer barcodes, which are not tested at all.
 `no_barcode_correlation` is therefore always a failure of a test the taxon could
 have passed.
 
+**A pass is weak evidence.** On sparse data a cell rarely holds two reads of one
+taxon that overlap, so once PCR copies are collapsed (one read per barcode, UMI
+and taxon) the total and the distinct k-mers are nearly equal on every barcode,
+and the correlation comes out close to 1 for most taxa. On the CSI-Microbes 10x
+libraries (PRJNA970826), all 333 taxa found on at least 100 barcodes of the
+uninfected library passed, 302 of them with rho of 0.95 or more, and the step
+removed no row that the other filters had left. Read `kept` as "not shown to be
+an artefact", never as confirmation that the organism is in the cells. The test
+earns its place through the taxa it fails (`saturated_distinct`,
+`no_barcode_correlation`).
+
 | Parameter                     | Default | Meaning                                      |
 | ----------------------------- | ------- | -------------------------------------------- |
 | `--sc_kmer_len`               | 35      | Kraken2's k; 35 for the standard databases   |
