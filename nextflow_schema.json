@@ -1736,6 +1736,13 @@
                     "help_text": "The control level is a share of classified reads, which is a fair yardstick only between libraries of like depth. A taxon holding 1/`--control_ratio` of a blank has a bar of the whole library, and in a blank of 2,000 reads beside libraries of 600,000 that removed the cohort's own dominant genus from every library. Where the median real library is more than this many times as deep as the controls' mean depth, a library deeper than that needs `--control_ratio` times the reads the controls would hold at that depth, instead of a share. Where the controls are within the allowance nothing changes. 0 disables it: share only.",
                     "fa_icon": "fas fa-water"
                 },
+                "control_genus_gate": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Keep a taxon below a genus in a library only where the genus clears the negative controls there too.",
+                    "help_text": "Each row is compared with the controls' level of that row alone. When the database splits one organism over several species labels, a sibling species the blanks happened not to hold can pass on a few dozen reads in a library where the genus as a whole is at control level. With this switch a species, strain or subgenus is zeroed in every library where its genus row fails, in the Kraken2 report, the Bracken table and the cell-by-taxon matrix. On the CSI-Microbes plate (`--control_ratio 20 --control_min_reads 30`) it cleared the one uninfected well of 22 that still held Fusobacterium, at the cost of 6 of 57 detected infected wells. It also removes a real organism whose genus is at control level through another species, which is why it is off by default. A taxon with no genus row above it is judged on its own.",
+                    "fa_icon": "fas fa-sitemap"
+                },
                 "prevalence_filter": {
                     "type": "number",
                     "default": 0,

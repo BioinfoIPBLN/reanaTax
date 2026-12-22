@@ -84,6 +84,19 @@ benchmark cohorts that carry blanks:
     is, one by one. Where no row above passes they leave every row above, and
     each row goes on counting what survives beneath it.
 
+--genus-gate is for the one case the per-row test cannot see. Each row is
+compared with the controls' level of that row alone, and a database that splits
+one organism over several species labels then lets a sibling through: on the
+December run of that plate the genus Fusobacterium failed in the uninfected
+wells, as it should, while a Fusobacterium species the blanks happened not to
+hold passed in one of them on 35 reads against a floor of one. With the gate a
+row below a genus is kept in a library only where the genus clears the controls
+there as well. It is off by default because it costs the opposite case: a real
+pathogen whose genus is in the blank as another species, at a level the
+library's genus does not clear, is removed with it. A flat table has no genus
+rows, so the run on the Kraken2 report writes the failing cells (--gate-out) and
+the run on the Bracken table takes them (--gate-cells).
+
 --prevalence answers a different and much cruder question, for the cohorts that
 have no controls at all: is this taxon in EVERY library? A reagent contaminant
 introduced at extraction is; a biological signal usually is not. On the same
@@ -234,6 +247,21 @@ def main():
                              "A single read cannot clear any margin meaningfully, and a taxon "
                              "absent from every control has a level of zero, which the ratio "
                              "test alone would wave through on one read.")
+    parser.add_argument("--genus-gate", action="store_true",
+                        help="keep a row below a genus in a library only where the genus row "
+                             "clears the controls there too. Closes the case of a sibling "
+                             "species the blanks happened not to hold; removes a real organism "
+                             "whose genus is at control level through another species. Needs "
+                             "a Kraken2 report table; a genus --prevalence condemned, or one the "
+                             "controls never judged, gates nothing.")
+    parser.add_argument("--gate-out",
+                        help="with --genus-gate: write taxid<TAB>sample for every row below a "
+                             "genus that failed in that library, for --gate-cells")
+    parser.add_argument("--gate-cells",
+                        help="taxid<TAB>sample cells that fail whatever their own test says: the "
+                             "--gate-out of the run on the Kraken2 report, for a Bracken table, "
+                             "which has no genus rows. Applied only where this table has a "
+                             "control to judge against.")
     parser.add_argument("--prevalence", type=float, default=0.0,
                         help="drop any taxon present in at least this FRACTION of all libraries "
                              "(1.0 = present in every one). 0 disables. Read the module "
@@ -322,6 +350,28 @@ def main():
 
     name_col = next((i for i, h in enumerate(header) if h.strip().lower() == "name"), None)
     lvl_type_col = next((i for i, h in enumerate(header) if h.strip().lower() == "lvl_type"), None)
+
+    # --genus-gate: the nearest genus row above each row. Rows are depth first,
+    # so a row's parent is settled before the row is reached, and a strain or a
+    # subgenus inherits the genus of the row above it.
+    gate_on = bool(args.genus_gate or args.gate_cells)
+    genus_above = [None] * len(rows)
+    if args.genus_gate and parents is not None and lvl_type_col is not None:
+        for index, parent in enumerate(parents):
+            if parent is None:
+                continue
+            rank = rows[parent][lvl_type_col].strip().upper() if lvl_type_col < len(rows[parent]) else ""
+            genus_above[index] = parent if rank == "G" else genus_above[parent]
+    gate_pairs = set()
+    if args.gate_cells:
+        with open(args.gate_cells, encoding="utf-8") as handle:
+            for line in handle:
+                fields = line.rstrip("\n").split("\t")
+                if len(fields) >= 2 and fields[0] != "taxid":
+                    gate_pairs.add((fields[0].strip(), fields[1].strip()))
+    control_judged = set()  # rows the control test reached
+    gate_out_pairs = []     # (taxid, sample) below a genus that failed there
+    gated_cells = 0         # cells that cleared their own bar and were gated
     n_libraries = len(samples)
     prevalence_floor = args.prevalence * n_libraries if args.prevalence > 0 else None
 
@@ -356,7 +406,7 @@ def main():
         # Bound before the branch, because a row condemned by --prevalence never
         # reaches the control test and the evidence row is written for every
         # row regardless of which test spoke.
-        level, kept_in, zeroed_in, judged, no_way = 0.0, [], [], False, 0
+        level, kept_in, zeroed_in, judged, no_way, gated = 0.0, [], [], False, 0, 0
 
         # --prevalence first, and it condemns the whole row: it is a statement
         # about the taxon across the cohort, not about any one library, so
@@ -376,6 +426,10 @@ def main():
             # uninfected wells was in one blank out of twelve.
             level = max(level, floor_cpm)
             judged = True
+            control_judged.add(index)
+            genus = genus_above[index]
+            if genus is not None and genus not in control_judged:
+                genus = None
             for name in real:
                 column = samples[name]["count"]
                 if reads(row, column) <= 0:
@@ -390,6 +444,12 @@ def main():
                     clears = cpm(row, column) > args.ratio * level
                     no_way += args.ratio * level >= 1e6
                 passes = reads(row, column) >= args.min_reads and clears
+                genus_failed = genus is not None and (genus, name) not in passing
+                if genus_failed:
+                    gate_out_pairs.append((taxid_of(row), name))
+                if passes and (genus_failed or (taxid_of(row), name) in gate_pairs):
+                    passes = False
+                    gated += 1
                 (kept_in if passes else zeroed_in).append(name)
                 if passes:
                     passing.add((index, name))
@@ -397,6 +457,7 @@ def main():
                 zeroed_pairs.append((taxid_of(row), name))
                 zeroed_cells += 1
                 failed.append((index, name))
+            gated_cells += gated
             if no_way:
                 unreachable.append((row_reads, row[name_col].strip() if name_col is not None and name_col < len(row) else taxid_of(row)))
             if zeroed_in and not kept_in:
@@ -428,7 +489,7 @@ def main():
             len(zeroed_in) if judged else "NA",
             verdict,
             no_way if judged else "NA",
-        ])
+        ] + ([gated if judged else "NA"] if gate_on else []))
 
     # The verdicts are applied only now, so that every row above was judged on
     # the counts the table arrived with.
@@ -511,7 +572,7 @@ def main():
             "taxid", "name", "reads", "libraries_seen", "prevalence", "controls",
             "control_cpm", "threshold_cpm", "samples_kept", "samples_zeroed", "verdict",
             "samples_unreachable",
-        ]) + "\n")
+        ] + (["samples_gated"] if gate_on else [])) + "\n")
         for entry in sorted(evidence, key=lambda e: -to_float(e[2])):
             handle.write("\t".join(str(field) for field in entry) + "\n")
 
@@ -523,6 +584,13 @@ def main():
         with open(args.drop_cells, "w", encoding="utf-8") as handle:
             handle.write("taxid\tsample\n")
             for taxid, sample in zeroed_pairs:
+                if taxid:
+                    handle.write(f"{taxid}\t{sample}\n")
+
+    if args.gate_out:
+        with open(args.gate_out, "w", encoding="utf-8") as handle:
+            handle.write("taxid\tsample\n")
+            for taxid, sample in gate_out_pairs:
                 if taxid:
                     handle.write(f"{taxid}\t{sample}\n")
 
@@ -591,6 +659,18 @@ def main():
             + ", ".join(f"{name} ({total:.0f} reads)" for total, name in sorted(unreachable, reverse=True)[:8])
             + ". "
             if unreachable
+            else ""
+        )
+        + (
+            f"{gated_cells} cell(s) cleared their own bar under a genus that did not and were "
+            f"zeroed with it (--genus-gate). "
+            if gate_on and controls
+            else ""
+        )
+        + (
+            "--genus-gate needs the genus rows of a Kraken2 report table and this table has "
+            "none; nothing was gated. "
+            if args.genus_gate and parents is None
             else ""
         )
         + (

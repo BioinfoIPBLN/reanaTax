@@ -26,6 +26,7 @@ process SCTAXA_ENRICHMENT {
     val min_cells
     val p_threshold
     val exclude_samples
+    path processed, stageAs: 'processed/*'
 
     output:
     tuple val(meta), path("*.cell_type_enrichment.tsv"), emit: enrichment
@@ -40,6 +41,9 @@ process SCTAXA_ENRICHMENT {
     script:
     def args = task.ext.args ?: ''
     def prefix = task.ext.prefix ?: "${meta.id}"
+    // The cells the plate route processed; empty on the droplet route, where
+    // every barcode of a library was.
+    def processed_arg = processed ? "--processed ${processed}" : ''
     """
     sc_enrichment.py \\
         ${args} \\
@@ -48,6 +52,7 @@ process SCTAXA_ENRICHMENT {
         --min-cells ${min_cells} \\
         --p-threshold ${p_threshold} \\
         --exclude-samples '${exclude_samples}' \\
+        ${processed_arg} \\
         --enrichment ${prefix}.cell_type_enrichment.tsv \\
         --cooccurrence ${prefix}.cooccurrence.tsv \\
         --doublet-test ${prefix}.doublet_check.tsv \\

@@ -1251,6 +1251,7 @@ def controlSettings() {
         min_reads: params.control_min_reads,
         floor_reads: params.control_floor_reads,
         depth_allowance: params.control_depth_allowance,
+        genus_gate: params.control_genus_gate,
         prevalence: prevalence,
         prevalence_min_reads: params.prevalence_min_reads,
     ]

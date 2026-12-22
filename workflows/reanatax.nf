@@ -418,6 +418,10 @@ workflow REANATAX {
     // on the pseudobulk tables acts on the reads behind the matrix too.
     //
     def ch_cell_taxa = channel.empty()
+    // The cells the plate route processed, for the enrichment test. Empty on
+    // the droplet route: a sample there is a library, and every barcode of it
+    // was processed.
+    def ch_cells_processed = []
     def ch_sc_kmer_drop = null
 
     if (params.single_cell && !params.skip_kraken2) {
@@ -564,6 +568,7 @@ workflow REANATAX {
             params.sc_plate_min_reads,
         )
         ch_cell_taxa = SCTAXA_PLATE.out.counts
+        ch_cells_processed = SCTAXA_PLATE.out.processed.map { _meta, list -> list }
     }
 
     //
@@ -624,6 +629,9 @@ workflow REANATAX {
             // hugely enriched in the blanks. Measured on the CSI-Microbes
             // plate: 41 of 43 significant results were exactly that.
             controlSettings()?.controls ?: '',
+            // A metadata row for a well that was not in the run is not an
+            // uninfected cell.
+            ch_cells_processed,
         )
         ch_multiqc_files = ch_multiqc_files.mix(SCTAXA_ENRICHMENT.out.mqc.map { _meta, mqc -> mqc })
     }

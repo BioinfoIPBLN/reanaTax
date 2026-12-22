@@ -1578,11 +1578,18 @@ Effect size is `log2(observed / expected)` where expected = (cells of that type
 expected are each summed and the ratio taken last** — never an average of
 ratios, which would weight a two-cell sample like a two-thousand-cell one.
 
-The cells of a sample are the rows of `--sc_cell_metadata` for that sample, all
-of them: the test does not know which cells were sequenced and processed. A row
-for a cell that was not — a well left out of the samplesheet, a barcode STARsolo
-did not call — counts as an uninfected cell of its type and dilutes the test, so
-list the processed cells only.
+The cells of a sample are the rows of `--sc_cell_metadata` for that sample that
+the run processed. With `--sc_plate_based` the file is often a study's whole
+plate layout while the run holds part of it, and a row for a well that was never
+sequenced would count as an uninfected cell of its type and move the expected
+numbers of every cell type: with 10 cells of each of two types sequenced, half
+of each infected, 30 more rows of the first type make the second look 2.5 times
+enriched. The plate matrix step therefore writes
+`singlecell/reanatax.cells_processed.tsv`, the cells that have a Kraken2 report,
+and the test leaves out every other row and says how many. A well that lost all
+its reads before Kraken2 is left out with them. With `--single_cell` a sample is
+a library and every barcode of it was processed, so every row of a library in
+the run counts; rows for barcodes that are not cells should not be in the file.
 
 Cell types are the one input the pipeline cannot produce — STARsolo gives a
 count matrix, not clusters — so bring them from Seurat or scanpy. Without
@@ -1944,6 +1951,7 @@ kept in a library only where it exceeds that level by a stated margin.
 | `--control_min_reads`       | 2       | reads needed before the ratio is consulted                              |
 | `--control_floor_reads`     | 1       | the control level never falls below this many reads                     |
 | `--control_depth_allowance` | 10      | controls this many times shallower than the median library set no share |
+| `--control_genus_gate`      | false   | a taxon below a genus also needs its genus to clear the controls        |
 | `--prevalence_filter`       | 0       | drop taxa in this fraction of libraries; 0 = off                        |
 | `--prevalence_min_reads`    | 1       | reads for `--prevalence_filter` to count a library                      |
 
@@ -2055,17 +2063,36 @@ The evidence table's `samples_unreachable` counts the libraries in which no
 count could have cleared the bar, and the log names the largest such taxa. Read
 it before trusting a `control_level_everywhere` on an abundant taxon.
 
-**Sibling species are judged one by one.** Each row is compared with the
-controls' level of that row alone. When the database splits one organism over
-several species labels, the genus as a whole can sit at control level while a
-sibling the blanks happened not to hold passes on a dozen reads: on a plate with
-index hopping from heavily infected wells, uninfected wells kept 13-35 reads of
-_Fusobacterium_ species the empty wells did not carry, though the genus row
-failed in those wells. The opposite rule, a species failing because its genus
-does, would remove a real pathogen whose genus is in the blank as another
-species. Read a species that passes under a failing genus with that in mind, and
-raise `--control_min_reads` where index hopping is likely (30 cleared all but
+**Sibling species are judged one by one, unless `--control_genus_gate` is
+set.** Each row is compared with the controls' level of that row alone. When the
+database splits one organism over several species labels, the genus as a whole
+can sit at control level while a sibling the blanks happened not to hold passes
+on a dozen reads: on a plate with index hopping from heavily infected wells,
+uninfected wells kept 13-35 reads of _Fusobacterium_ species the empty wells did
+not carry, though the genus row failed in those wells. Raising
+`--control_min_reads` where index hopping is likely helps (30 cleared all but
 one of those wells).
+
+`--control_genus_gate` (default false) closes the case: a species, strain or
+subgenus is kept in a library only where its genus row clears the controls there
+too. The genus is read from the Kraken2 report, where it is measured on its
+whole clade; the cells below a failing genus are zeroed in that table, in the
+Bracken table (through `control_filter/*.control_gate.tsv`) and, with
+`--sc_apply_drop_list`, in the cell-by-taxon matrix. On that plate, with
+`--control_ratio 20 --control_min_reads 30`, the uninfected wells holding
+_Fusobacterium_ went from 1 of 22 to none and the infected wells from 57 to 51
+of 124; with the defaults, from 3 of 22 to none and from 60 to 56. The infected
+wells it gives up are the same kind of evidence as the well it clears: a species
+passing on its own in a well whose genus does not. It is off by default because
+it also removes a real organism whose genus is in the blanks as another species,
+and because on the Bracken table it reaches much further than on the report: a
+shallow blank holds its genera as species below `--bracken_threshold`, which
+Bracken leaves out, so many species have no control level of their own there. On
+that plate 2,134 Bracken cells that had cleared their own bar were zeroed, and
+the taxa kept in every library they occur in fell from 756 to 339 of 1,517. The
+evidence tables gain `samples_gated`, the libraries in which a row cleared its
+own bar and was zeroed with its genus. A taxon with no genus row above it, and
+one whose genus `--prevalence_filter` condemned, is judged on its own.
 
 **The root and the unclassified row of the Kraken2 report are not judged.** The
 root holds every classified read, so it could never reach `--control_ratio`

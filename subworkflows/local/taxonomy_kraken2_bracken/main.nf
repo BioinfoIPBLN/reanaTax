@@ -630,6 +630,8 @@ workflow TAXONOMY_KRAKEN2_BRACKEN {
             control_settings.depth_allowance,
             control_settings.prevalence,
             control_settings.prevalence_min_reads,
+            control_settings.genus_gate,
+            [],
         )
         ch_kraken2_for_filter = CONTROL_KRAKEN2.out.filtered
         ch_multiqc_files = ch_multiqc_files.mix(CONTROL_KRAKEN2.out.mqc.map { _meta, mqc -> mqc })
@@ -672,6 +674,13 @@ workflow TAXONOMY_KRAKEN2_BRACKEN {
                 control_settings.depth_allowance,
                 control_settings.prevalence,
                 control_settings.prevalence_min_reads,
+                // --control_genus_gate: Bracken's table has no genus rows, so
+                // it takes the cells the Kraken2 report's run found below a
+                // genus that failed in that library.
+                false,
+                control_settings.genus_gate
+                    ? CONTROL_KRAKEN2.out.gate.map { _meta, cells -> cells }
+                    : [],
             )
             ch_bracken_for_filter = CONTROL_BRACKEN.out.filtered
             // The whole-taxon verdict still comes from Bracken: that table is

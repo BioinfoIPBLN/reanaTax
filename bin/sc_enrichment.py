@@ -30,11 +30,15 @@ sample. Across the cohort the observed counts are summed AND the expected counts
 are summed, and the ratio taken only at the end - never an average of ratios,
 which would weight a two-cell sample like a two-thousand-cell one.
 
-The cells of a sample are the rows of --cells for that sample, all of them: the
-counts tables list only the barcodes that carry a taxon, so which cells were
-sequenced and processed is not known here. A row for a cell that never was
-counts as an uninfected cell of its type and dilutes the test, so --cells must
-list the processed cells only.
+The cells of a sample are the rows of --cells for that sample. The counts
+tables list only the barcodes that carry a taxon, so on their own they do not
+say which cells were sequenced and processed, and a row for a cell that never
+was counts as an uninfected cell of its type and dilutes the test. On the plate
+route, where --cells is a study's whole plate layout and the run may hold part
+of it, --processed gives the cells that reached Kraken2 (sc_plate_matrix.py
+writes the list) and the rest are left out. On the droplet route a sample is a
+library and every barcode of it was processed, so there is nothing to leave
+out; without --processed, --cells must list the processed cells only.
 """
 import argparse
 import csv
@@ -78,6 +82,10 @@ def main():
     parser.add_argument("--min-cells", type=int, default=10,
                         help="a taxon must infect this many cells to enter the co-occurrence test")
     parser.add_argument("--p-threshold", type=float, default=0.05)
+    parser.add_argument("--processed", nargs="*", default=[],
+                        help="TSV(s) of sample, barcode: the cells that were processed. A row of "
+                             "--cells not listed here is left out of every test instead of "
+                             "counting as an uninfected cell.")
     parser.add_argument("--exclude-samples", default="",
                         help="comma-separated libraries to leave out of the test entirely - "
                              "the negative controls. See below for why this is not optional "
@@ -149,6 +157,29 @@ def main():
               "library/libraries; a blank is not a cell type.", file=sys.stderr)
     if not cells:
         raise SystemExit(f"sc_enrichment: no usable rows in {args.cells}.")
+
+    # ---- cells that were processed ----------------------------------------
+    # A metadata row is not a cell: a well left out of the samplesheet, or one
+    # that lost all its reads before Kraken2, was never looked at, and counting
+    # it as uninfected moves the expected numbers of every cell type.
+    if args.processed:
+        processed = set()
+        for path in args.processed:
+            for row in read_tsv(path):
+                sample, barcode = column(row, "sample"), column(row, "barcode")
+                if sample and barcode:
+                    processed.add((sample, barcode))
+        listed = len(cells)
+        cells = {key: meta for key, meta in cells.items() if key in processed}
+        if not cells:
+            raise SystemExit(
+                "sc_enrichment: no cell in --processed matches a cell in --cells; sample and "
+                "barcode both have to agree. --processed holds e.g. "
+                + ", ".join(f"{s}/{b}" for s, b in sorted(processed)[:3])
+            )
+        if listed > len(cells):
+            print(f"[sc_enrichment] {listed - len(cells)} of {listed} cell(s) in --cells were not "
+                  "processed (no Kraken2 report) and are left out of every test.", file=sys.stderr)
 
     # ---- infected cells ---------------------------------------------------
     # The counts table has already had the presence rule (--sc_min_umis)

@@ -456,3 +456,148 @@ def test_reads_of_a_failing_species_stay_with_a_genus_that_passes(tmp_path, run_
     assert table["600"]["S1_all"] == "0"
     assert table["1"]["S1_all"] == "1200"
     assert "counted at a row above" in result.stderr
+
+
+GATE_SAMPLES = ["INF", "UNF", "NC1"]
+# A plate with index hopping: one infected well, one uninfected well that
+# received a few dozen reads of the infecting genus, one blank. Every library
+# holds 100,000 classified reads.
+GATE_ROWS = [
+    # depth, rank, taxid, name, clade reads, reads assigned to the row itself
+    (0, "U", "0", "unclassified", {"INF": 0, "UNF": 0, "NC1": 0}, {"INF": 0, "UNF": 0, "NC1": 0}),
+    (0, "R", "1", "root", {"INF": 100000, "UNF": 100000, "NC1": 100000}, {"INF": 0, "UNF": 0, "NC1": 0}),
+    # The genus is at the blank's level in the uninfected well: 60 reads to 50.
+    (1, "G", "848", "Fusobacterium", {"INF": 50000, "UNF": 60, "NC1": 50}, {"INF": 0, "UNF": 0, "NC1": 0}),
+    (2, "S", "851", "Fusobacterium nucleatum", {"INF": 49000, "UNF": 25, "NC1": 50}, {"INF": 49000, "UNF": 25, "NC1": 50}),
+    # The sibling the blank happened not to hold: 35 reads clear a floor of one.
+    (2, "S", "860", "Fusobacterium periodonticum", {"INF": 1000, "UNF": 35, "NC1": 0}, {"INF": 1000, "UNF": 15, "NC1": 0}),
+    (3, "S1", "861", "Fusobacterium periodonticum ATCC 33693", {"INF": 0, "UNF": 20, "NC1": 0}, {"INF": 0, "UNF": 20, "NC1": 0}),
+    (1, "G", "600", "Otherbacter", {"INF": 50000, "UNF": 49900, "NC1": 99950}, {"INF": 50000, "UNF": 49900, "NC1": 99950}),
+    (1, "G", "700", "Realbacter", {"INF": 0, "UNF": 50000, "NC1": 0}, {"INF": 0, "UNF": 50000, "NC1": 0}),
+    # A species with no genus row above it, as many viruses have.
+    (1, "S", "999", "Orphanvirus solus", {"INF": 0, "UNF": 40, "NC1": 0}, {"INF": 0, "UNF": 40, "NC1": 0}),
+]
+
+
+def write_hierarchy(path, samples, rows):
+    header = ["perc", "tot_all", "tot_lvl"]
+    for sample in samples:
+        header += [f"{sample}_all", f"{sample}_lvl"]
+    header += ["lvl_type", "taxid", "name"]
+    lines = ["#" + "\t".join(header)]
+    for depth, rank, taxid, name, clade, own in rows:
+        fields = ["0.0000", str(sum(clade.values())), str(sum(own.values()))]
+        for sample in samples:
+            fields += [str(clade[sample]), str(own[sample])]
+        lines.append("\t".join(fields + [rank, taxid, "  " * depth + name]))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_by_default_a_sibling_species_passes_under_a_failing_genus(tmp_path, run_script):
+    """Each row is judged on its own: the species the blank does not hold stays
+    in the uninfected well although its genus is at the blank's level there.
+    The evidence table has no gate column unless the gate is asked for."""
+    write_hierarchy(tmp_path / "bracken.tsv", GATE_SAMPLES, GATE_ROWS)
+
+    result = run_filter(run_script, tmp_path, "--controls", "NC1")
+
+    assert result.returncode == 0, result.stderr
+    table = kreport_rows(tmp_path / "filtered.tsv")
+    assert table["860"]["UNF_all"] == "35"
+    evidence = read_tsv(tmp_path / "evidence.tsv", "taxid")
+    assert evidence["860"]["verdict"] == "kept"
+    assert "samples_gated" not in evidence["860"]
+
+
+def test_the_genus_gate_zeroes_a_species_where_its_genus_fails(tmp_path, run_script):
+    """With --genus-gate a row below a genus is kept only where the genus clears
+    the controls too. The sibling leaves the uninfected well and stays in the
+    infected one, a strain beneath it follows the same genus, and the verdict
+    reaches the cell list the single-cell matrix is filtered with."""
+    write_hierarchy(tmp_path / "bracken.tsv", GATE_SAMPLES, GATE_ROWS)
+
+    result = run_filter(run_script, tmp_path, "--controls", "NC1", "--genus-gate")
+
+    assert result.returncode == 0, result.stderr
+    table = kreport_rows(tmp_path / "filtered.tsv")
+    assert (table["860"]["UNF_all"], table["860"]["UNF_lvl"]) == ("0", "0")
+    assert (table["861"]["UNF_all"], table["861"]["UNF_lvl"]) == ("0", "0")
+    assert table["848"]["UNF_all"] == "0"
+    assert (table["860"]["INF_all"], table["860"]["INF_lvl"]) == ("1000", "1000")
+    assert table["848"]["INF_all"] == "50000"
+    # Realbacter is what is left of the uninfected well.
+    assert table["1"]["UNF_all"] == "50040"
+    evidence = read_tsv(tmp_path / "evidence.tsv", "taxid")
+    assert evidence["860"]["verdict"] == "control_level_somewhere"
+    assert evidence["860"]["samples_gated"] == "1"
+    assert evidence["861"]["verdict"] == "control_level_everywhere"
+    assert evidence["861"]["samples_gated"] == "1"
+    # 851 fails its own test in that well; the gate is not what removed it.
+    assert evidence["851"]["samples_gated"] == "0"
+    cells = (tmp_path / "cells.tsv").read_text(encoding="utf-8").splitlines()
+    assert "860\tUNF" in cells and "861\tUNF" in cells
+    assert "860\tINF" not in cells
+    assert "861" in (tmp_path / "drop.txt").read_text(encoding="utf-8").split()
+    assert "2 cell(s) cleared their own bar under a genus that did not" in result.stderr
+
+
+def test_the_genus_gate_leaves_a_species_without_a_genus_alone(tmp_path, run_script):
+    """A species with no genus row above it has nothing to be gated by."""
+    write_hierarchy(tmp_path / "bracken.tsv", GATE_SAMPLES, GATE_ROWS)
+
+    result = run_filter(run_script, tmp_path, "--controls", "NC1", "--genus-gate")
+
+    assert result.returncode == 0, result.stderr
+    table = kreport_rows(tmp_path / "filtered.tsv")
+    assert table["999"]["UNF_all"] == "40"
+    assert read_tsv(tmp_path / "evidence.tsv", "taxid")["999"]["samples_gated"] == "0"
+
+
+def test_the_genus_gate_ignores_a_genus_the_controls_never_judged(tmp_path, run_script):
+    """A genus condemned by --prevalence was never compared with the controls,
+    so it gates nothing: the species beneath it stand on their own test."""
+    write_hierarchy(tmp_path / "bracken.tsv", GATE_SAMPLES, GATE_ROWS)
+
+    result = run_filter(
+        run_script, tmp_path, "--controls", "NC1", "--genus-gate", "--prevalence", 1.0,
+    )
+
+    assert result.returncode == 0, result.stderr
+    evidence = read_tsv(tmp_path / "evidence.tsv", "taxid")
+    assert evidence["848"]["verdict"] == "ubiquitous"
+    assert evidence["860"]["samples_gated"] == "0"
+    assert kreport_rows(tmp_path / "filtered.tsv")["860"]["UNF_all"] == "35"
+
+
+def test_the_genus_verdicts_reach_a_flat_table_through_the_gate_file(tmp_path, run_script):
+    """A Bracken table has no genus rows. The Kraken2 report's run writes, for
+    every library where a genus failed, the rows beneath it (--gate-out), and
+    the Bracken run zeroes those cells (--gate-cells) whatever their own test
+    says."""
+    write_hierarchy(tmp_path / "bracken.tsv", GATE_SAMPLES, GATE_ROWS)
+    first = run_filter(
+        run_script, tmp_path, "--controls", "NC1", "--genus-gate", "--gate-out", tmp_path / "gate.tsv",
+    )
+    assert first.returncode == 0, first.stderr
+    gate = (tmp_path / "gate.tsv").read_text(encoding="utf-8").splitlines()
+    assert gate[0] == "taxid\tsample"
+    assert sorted(gate[1:]) == ["851\tUNF", "860\tUNF", "861\tUNF"]
+
+    taxa = [
+        ("851", "Fusobacterium nucleatum", {"INF": 49000, "UNF": 25, "NC1": 50}),
+        ("860", "Fusobacterium periodonticum", {"INF": 1000, "UNF": 35, "NC1": 0}),
+        ("601", "Otherbacter communis", {"INF": 50000, "UNF": 49900, "NC1": 99950}),
+        ("701", "Realbacter verus", {"INF": 0, "UNF": 50000, "NC1": 0}),
+    ]
+    write_counts_table(tmp_path / "bracken.tsv", taxa, GATE_SAMPLES)
+
+    result = run_filter(run_script, tmp_path, "--controls", "NC1", "--gate-cells", tmp_path / "gate.tsv")
+
+    assert result.returncode == 0, result.stderr
+    table = read_tsv(tmp_path / "filtered.tsv", "taxonomy_id")
+    assert (table["860"]["UNF_num"], table["860"]["UNF_frac"]) == ("0", "0")
+    assert table["860"]["INF_num"] == "1000"
+    assert table["701"]["UNF_num"] == "50000"
+    evidence = read_tsv(tmp_path / "evidence.tsv", "taxid")
+    assert evidence["860"]["verdict"] == "control_level_somewhere"
+    assert evidence["860"]["samples_gated"] == "1"

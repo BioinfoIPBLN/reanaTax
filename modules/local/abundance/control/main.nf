@@ -39,12 +39,15 @@ process ABUNDANCE_CONTROL {
     val depth_allowance
     val prevalence
     val prevalence_min_reads
+    val genus_gate
+    path gate_cells, stageAs: 'gate/*'
 
     output:
     tuple val(meta), path("*.control_filtered.tsv"), emit: filtered
     tuple val(meta), path("*.control_evidence.tsv"), emit: evidence
     tuple val(meta), path("*.control_drop.txt"), emit: drop_list
     tuple val(meta), path("*.control_cells.tsv"), emit: drop_cells
+    tuple val(meta), path("*.control_gate.tsv"), emit: gate, optional: true
     tuple val(meta), path("*_mqc.tsv"), emit: mqc, optional: true
     tuple val("${task.process}"), val('python'), eval('python3 --version | sed "s/Python //"'), emit: versions_python, topic: versions
 
@@ -61,6 +64,11 @@ process ABUNDANCE_CONTROL {
     // Controls an upstream gate left out of this table; the subworkflow
     // splits them from the rest.
     def absent_arg = absent_controls ? "--absent-controls '${absent_controls}'" : ''
+    // --control_genus_gate. The run on the Kraken2 report has the genus rows
+    // and writes the cells below a failing genus; the run on the Bracken table,
+    // which is flat, is handed that list.
+    def gate_arg = genus_gate ? "--genus-gate --gate-out ${prefix}.control_gate.tsv" : ''
+    def gate_cells_arg = gate_cells ? "--gate-cells ${gate_cells}" : ''
     """
     control_filter.py \\
         ${args} \\
@@ -74,6 +82,8 @@ process ABUNDANCE_CONTROL {
         --depth-allowance ${depth_allowance} \\
         --prevalence ${prevalence} \\
         --prevalence-min-reads ${prevalence_min_reads} \\
+        ${gate_arg} \\
+        ${gate_cells_arg} \\
         --output ${prefix}.control_filtered.tsv \\
         --evidence ${prefix}.control_evidence.tsv \\
         --drop-list ${prefix}.control_drop.txt \\
@@ -83,9 +93,10 @@ process ABUNDANCE_CONTROL {
 
     stub:
     def prefix = task.ext.prefix ?: "${meta.id}"
+    def gate_file = genus_gate ? "${prefix}.control_gate.tsv" : ''
     """
     touch ${prefix}.control_filtered.tsv ${prefix}.control_evidence.tsv \\
           ${prefix}.control_drop.txt ${prefix}.control_cells.tsv \\
-          ${prefix}_control_filter_mqc.tsv
+          ${prefix}_control_filter_mqc.tsv ${gate_file}
     """
 }

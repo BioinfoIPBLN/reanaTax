@@ -160,6 +160,17 @@ def main():
         writer.writerow(["sample", "barcode", "taxid", "rank", "name", "count"])
         writer.writerows(rows)
 
+    # The cells this run processed, for the enrichment test: a cell with a
+    # report and no taxon is an uninfected cell, a metadata row without a
+    # report is not a cell of this run at all, and only this step can tell
+    # them apart.
+    with open(f"{args.prefix}.cells_processed.tsv", "w", encoding="utf-8") as handle:
+        writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+        writer.writerow(["sample", "barcode"])
+        for cell in cells:
+            if cell in metadata:
+                writer.writerow([metadata[cell][0], cell])
+
     samples = {row[0] for row in rows}
     taxa = {row[2] for row in rows}
     with open(f"{args.prefix}.cell_taxa_summary.tsv", "w", encoding="utf-8") as handle:

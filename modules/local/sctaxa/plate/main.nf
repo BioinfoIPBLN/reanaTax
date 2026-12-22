@@ -29,6 +29,7 @@ process SCTAXA_PLATE {
     output:
     tuple val(meta), path("*.cell_taxa.tsv"), emit: counts
     tuple val(meta), path("*.cell_taxa_summary.tsv"), emit: summary
+    tuple val(meta), path("*.cells_processed.tsv"), emit: processed
     tuple val("${task.process}"), val('python'), eval('python3 --version | sed "s/Python //"'), emit: versions_python, topic: versions
 
     when:
@@ -50,6 +51,6 @@ process SCTAXA_PLATE {
     stub:
     def prefix = task.ext.prefix ?: "${meta.id}"
     """
-    touch ${prefix}.cell_taxa.tsv ${prefix}.cell_taxa_summary.tsv
+    touch ${prefix}.cell_taxa.tsv ${prefix}.cell_taxa_summary.tsv ${prefix}.cells_processed.tsv
     """
 }
